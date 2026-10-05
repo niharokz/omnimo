@@ -1,0 +1,53 @@
+# nimo.yml — the "brain" half of omnimo's config: AI backends, persona,
+# long-term memory, and /nimo's context routing. Non-secret, safe to
+# version-control. The other half, omnimo.yml, holds everything about the
+# platform/chassis (events, downloads, reactions, routing, help text) — see
+# omnimo.yml.example.
+#
+# Editing this file takes effect on the next container restart, except
+# ai.ollama.models.* which omnimo also watches for auto-pull (see
+# ai.ollama.auto_pull below) without needing a restart to pick up a newly
+# pulled model.
+
+ai:
+  ollama:
+    host: http://ollama:11434
+    models:
+      fast: qwen2.5:1.5b-instruct-q4_K_M
+      deep: qwen2.5:7b-instruct-q4_K_M
+    interactive_timeout_seconds: 15     # /nimo, /nimo -e, `omnimo ask` — someone's waiting, fail fast to online
+    background_timeout_seconds: 900     # /nimo --offline, scheduled/unattended calls — patient, Ollama only
+    edit_interval_seconds: 3            # how often the streaming status message is edited in --offline mode
+    auto_pull: true                     # pull configured models on startup if missing, respecting mem_limit_gb
+    mem_limit_gb: 12                    # mirror this with docker-compose.yml's ollama service mem_limit
+  online:
+    enabled: false
+    auto_fallback: true
+    provider: deepseek
+    base_url: "https://api.deepseek.com/v1"
+    temperature: 0.0
+    models:
+      fast: deepseek-v4-flash
+      deep: deepseek-v4-flash
+  backend_emoji:
+    ollama: "👾"
+    deepseek: "🐳"
+
+# Per-user rate limiting on /nimo and /nimo --offline — a call inside the
+# cooldown window gets a "slow down" reply instead of being processed.
+nimo:
+  cooldown_seconds: 5            # /nimo (interactive)
+  offline_cooldown_seconds: 60   # /nimo --offline — far more expensive per call, so a longer window
+
+persona:
+  nicknames: ["Nihar"]
+  fallback: "You are Nimo, Nihar's warm AI companion. Plain text only."
+
+memory:
+  ltm_file: /notes/logs/nimo/memory.jsonl
+
+context:
+  max_chars: 1500
+  files: {}
+  # keywords:
+  #   homelab: [homelab, docker, server, nimory]

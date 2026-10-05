@@ -1,0 +1,55 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    restart: unless-stopped
+    env_file:
+      - .env
+    mem_limit: 12g
+    memswap_limit: 12g
+    cpus: "3.0"
+    cpu_shares: 512
+    environment:
+      - TZ=Asia/Kolkata
+      - OLLAMA_NUM_THREADS=2
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_NUM_PARALLEL=1
+      - OLLAMA_KEEP_ALIVE=10m
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - homelab
+    security_opt:
+      - no-new-privileges:true
+
+  omnimo:
+    build: .
+    container_name: omnimo
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Kolkata
+      - NIMO_CONFIG=/app/nimo.yml
+      - OMNIMO_CONFIG=/app/omnimo.yml
+    volumes:
+      - ${NOTE_PATH}:/notes:ro
+      - ${NOTE_PATH}/data:/notes/data:rw
+      - ${NOTE_PATH}/inbox:/notes/inbox:rw
+      - ${NOTE_PATH}/logs:/notes/logs:rw
+      - ./nimo.yml:/app/nimo.yml:ro
+      - ./omnimo.yml:/app/omnimo.yml:ro
+      - ${DATA_PATH}/share:/downloads
+    networks:
+      - homelab
+    stdin_open: true
+    tty: true
+
+volumes:
+  ollama_data:
+
+networks:
+  homelab:
+    external: true

@@ -1,93 +1,176 @@
-# omnimo
+# omnimo — personal AI companion + chat bot
 
+omnimo is a self-hosted AI companion ("Nimo") exposed over Telegram and the
+host shell, backed by plain YAML/JSON files instead of a database. It's a
+full Go rewrite of two earlier projects (`nimo` CLI/server + `telegrambot`),
+merged into one binary and one `docker-compose.yml`.
 
+## Features
 
-## Getting started
+- **Ask anything** (`/nimo`, or `omnimo ask` from the host) — routed context
+  from your notes, persona-driven tone, mood/streak awareness, long-term
+  fact memory. Tries local Ollama first; falls back online fast when
+  someone's waiting on an answer, or stays Ollama-only and patient when
+  nobody's watching (a scheduled/unattended call).
+- **`/nimo --offline` / `-of`** (also `omnimo ask --offline`) — Ollama only,
+  up to 15 minutes, streams the model's raw output live, then shows the
+  final cleaned answer.
+- **`/note` / `/n`** — quick capture, acknowledged with a reaction instead
+  of a reply. `/note --new <text>` (also `-n`) writes a brand new
+  timestamped markdown file instead of appending to the running note log.
+- **`/event` / `/e`** — list/add/edit/close/delete events via natural
+  language, with a confirm/cancel safety step.
+- **`/done`** — close an event by id/title, or tap from a button list.
+- **`/download` / `/d`** — queue one or more downloads in a single message
+  (YouTube/hundreds of yt-dlp sites/direct files/torrents); runs in the
+  background, supports pause/resume/cancel/retry/delete via inline
+  buttons, survives a restart, multiple downloads run concurrently, shows
+  live speed/ETA while running. `--audio`/`-a` extracts audio only;
+  `--history` shows recently finished jobs. Direct-file downloads use a
+  native resumable Go downloader with a pre-flight disk-space check, no
+  `wget` subprocess involved.
+- **`/stats`** — host health: memory, disk, load average, uptime,
+  temperature (best-effort), plus DeepSeek's account balance when
+  `ai.online.provider: deepseek` and an API key is set (DeepSeek's API has
+  no usage-history endpoint, only a live balance, so that's what's shown).
+- **Outbox delivery** — Omnimo is the only thing that sends Telegram
+  messages. Kronos (the homelab scheduler) and `omnimo notify` hand it
+  messages by dropping a file into a shared folder instead of talking to
+  Telegram directly; Omnimo delivers notices/alerts as-is and, for the
+  morning briefing, adds its own AI commentary after the agenda. See
+  `omnimo notify` below and `ARCHITECTURE.md`'s "Outbox contract" section.
+- **Per-user cooldown** on `/nimo` and `/nimo --offline` — a repeat call
+  inside the cooldown window gets a "slow down" reply instead of being
+  processed.
+- **Plain-text routing** — a message with no `/` command is routed to
+  `/nimo` or `/note` by configurable regex rules.
+- **Model management** — `omnimo models list/pull/rm/update`, plus
+  automatic background pulling of whatever's configured, respecting a RAM
+  budget so it won't try to load something your machine can't hold.
+- **Plugin-style platform & AI backend** — Telegram is fully implemented;
+  Discord and LINE have the same interface stubbed in for later. DeepSeek
+  is the online AI backend today; adding another is a new package plus one
+  registry line.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## Requirements
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+- Docker + Docker Compose
+- A Telegram bot token (via [@BotFather](https://t.me/BotFather))
+- A local [Ollama](https://ollama.com) instance (brought up by the same
+  compose file)
+- (Optional) an OpenAI-compatible API key for online fallback (DeepSeek by
+  default)
 
-## Add your files
+## Setup
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+1. Clone the repo.
+2. `cp .env.example .env` and fill in real values (see below).
+3. Config is split across two files — copy both and adjust:
+   - `cp nimo.yml.example nimo.yml` — AI backends/models, persona,
+     long-term memory, `/nimo` context routing, cooldowns.
+   - `cp omnimo.yml.example omnimo.yml` — platform, file paths, events,
+     downloads, reactions, message routing, help text.
+   No secrets go in either file; both are safe to edit freely and are kept
+   out of git (already in `.gitignore`). `config.yml`/`config.yml.example`
+   are gone — see that file's deprecation note if you still have an old
+   single `config.yml` to migrate from (it's a straight split, no schema
+   changes within each section).
+4. `docker compose up -d --build`
+5. Message your bot — `/start` to confirm it's alive.
+
+## Environment variables (`.env`)
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `DATA_PATH` | yes | Your homelab's data root on the host — `docker-compose.yml` reads this for the `/downloads` mount, so no host path is hardcoded in a committed file |
+| `NOTE_PATH` | yes | Your notes vault on the host (often `$DATA_PATH/notes`, kept separate in case it isn't) — used for the `/notes` and `/notes/data` mounts |
+| `TELEGRAM_BOT_TOKEN` | when `platform.active: telegram` | Bot token from BotFather |
+| `ALLOWED_USERS` | yes | Comma-separated usernames and/or numeric chat IDs |
+| `NIMO_ONLINE_API_KEY` | if online is ever reached | API key for the online fallback provider |
+| `NOTIFY_CHAT_ID` | for outbox delivery (briefings/alerts/notices) | Numeric Telegram chat id — without it, outbox files just wait |
+
+`DATA_PATH`/`NOTE_PATH` are read by `docker compose` itself for `${...}`
+substitution in `docker-compose.yml` (compose reads `.env` in the project
+directory for this automatically — separate from the container's own env,
+which comes from `env_file:`). Omnimo's Go code never reads them; inside
+the container everything is just `/notes`, `/notes/data`, `/downloads`.
+
+Config file paths are resolved from `NIMO_CONFIG` / `OMNIMO_CONFIG` (not
+secrets, but env-driven for the same reason the config path always was):
+if only `OMNIMO_CONFIG` is set, that one file is loaded for *both* halves
+(back-compat with the old single `config.yml`); if either/both are set
+otherwise, they're used as the two separate paths; if neither is set, they
+default to `/app/nimo.yml` and `/app/omnimo.yml` — which is what
+`docker-compose.yml` mounts `nimo.yml`/`omnimo.yml` to.
+
+## Host CLI
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/niharokz/omnimo.git
-git branch -M main
-git push -uf origin main
+alias nimo='docker exec -it omnimo /app/omnimo ask'
+```
+```
+nimo "what events do I have today?"
+nimo --offline "explain how the download queue works"
 ```
 
-## Integrate with your tools
+## Pushing a message (`omnimo notify`)
 
-* [Set up project integrations](https://gitlab.com/niharokz/omnimo/-/settings/integrations)
+```
+alias telegramsend='docker exec -i omnimo /app/omnimo notify'
+```
+```
+telegramsend "the backup finished"
+telegramsend --kind alert --title backup-job "disk is almost full"
+echo "piped text works too" | telegramsend
+```
 
-## Collaborate with your team
+(Any alias name works — `tel` is just as fine as `telegramsend`; pick
+whichever you'll actually remember. Delivery goes through the outbox, so
+there's up to `outbox.poll_seconds` (default 5s) of latency — lower it in
+`omnimo.yml` if that matters for your use.)
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+Writes one message file into the outbox folder (`outbox.dir`) and exits —
+it never talks to Telegram itself; the running `omnimo serve` process
+delivers it. This is also how Kronos (the homelab scheduler) sends
+briefings, alerts and notices — Omnimo is the only thing that ever
+actually calls the Telegram API. Requires `NOTIFY_CHAT_ID` to be set for
+delivery to happen (see Environment variables above); without it, written
+messages just wait in the outbox until it's set and the bot restarts. See
+`ARCHITECTURE.md`'s "Outbox contract" section for the full file format.
 
-## Test and Deploy
+## Model management
 
-Use the built-in continuous integration in GitLab.
+```
+docker exec -it omnimo /app/omnimo models list
+docker exec -it omnimo /app/omnimo models pull qwen2.5:7b-instruct-q4_K_M
+docker exec -it omnimo /app/omnimo models rm old-model:tag
+docker exec -it omnimo /app/omnimo models update qwen2.5:7b-instruct-q4_K_M
+```
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+Whatever's set under `ai.ollama.models.fast` / `.deep` in `nimo.yml` is
+auto-pulled on startup if missing (`ai.ollama.auto_pull: true`), without
+blocking the bot from serving on whatever's already loaded. If a configured
+model looks too large for `ai.ollama.mem_limit_gb`, it's skipped with a
+warning (in the logs and as a Telegram message) rather than pulled blindly.
 
-***
+## Health check
 
-# Editing this README
+```
+docker exec -it omnimo /app/omnimo health
+```
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+Dependency-light PASS/FAIL report — checks Ollama reachability
+(`/api/tags`), free disk space on `download.dir`, stuck/failed outbox
+deliveries, and that `paths.events` parses — exits non-zero if anything
+fails. Meant to be polled by your own dashboard/monitoring script rather
+than read by a human every time.
 
-## Suggestions for a good README
+## Project layout
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+See `ARCHITECTURE.md` for the internal design (interfaces, config schema,
+module responsibilities) — written so future chats can work from that
+instead of pasting the full source.
 
 ## License
-For open source projects, say how it is licensed.
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Personal project. No license granted for reuse or redistribution.
