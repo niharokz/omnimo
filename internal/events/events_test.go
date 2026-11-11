@@ -1,7 +1,6 @@
 package events
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,17 +9,16 @@ import (
 	"gitlab.com/niharokz/omnimo/internal/config"
 )
 
-// testStore builds a Store backed by a fresh omnimo.yml pointing
-// paths.events/paths.pending at the given files, for tests that need a
-// real *config.Config without going through Docker/env resolution.
+// testStore builds a Store whose data dir is the directory holding
+// eventsPath (the data layout is fixed: <dir>/event.md, <dir>/pending.json),
+// without going through Docker/env resolution.
 func testStore(t *testing.T, eventsPath, pendingPath string) *Store {
 	t.Helper()
-	yml := fmt.Sprintf("paths:\n  events: %q\n  pending: %q\n", eventsPath, pendingPath)
-	cfgPath := filepath.Join(t.TempDir(), "omnimo.yml")
-	if err := os.WriteFile(cfgPath, []byte(yml), 0o644); err != nil {
-		t.Fatal(err)
+	if filepath.Base(eventsPath) != "event.md" || filepath.Dir(eventsPath) != filepath.Dir(pendingPath) {
+		t.Fatalf("testStore needs <dir>/event.md and <dir>/pending.json, got %s and %s", eventsPath, pendingPath)
 	}
-	cfg, err := config.Load(cfgPath, cfgPath)
+	t.Setenv("OMNIMO_DATA_DIR", filepath.Dir(eventsPath))
+	cfg, err := config.Load(filepath.Join(t.TempDir(), "nimo.yml"), filepath.Join(t.TempDir(), "omnimo.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}

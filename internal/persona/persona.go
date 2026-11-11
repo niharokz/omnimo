@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,16 +26,17 @@ func New(cfg *config.Config, store *events.Store) *Persona {
 	return &Persona{cfg: cfg, events: store}
 }
 
-// Load reads the persona markdown file, falling back to config's
-// persona.fallback text if the file is missing or empty.
+// Load returns Nimo's persona text from <data>/persona/nimo.md (re-read on
+// every call, so edits are live), falling back to the embedded default when
+// the file is missing or empty.
 func (p *Persona) Load() string {
-	data, err := os.ReadFile(p.cfg.PersonaFile())
-	if err == nil {
-		if text := strings.TrimSpace(string(data)); text != "" {
+	if data, err := os.ReadFile(p.cfg.NimoPersonaFile()); err == nil {
+		if text := render(p.cfg, string(data)); text != "" {
 			return text
 		}
 	}
-	return p.cfg.PersonaFallback()
+	def, _ := Default(FileNimo)
+	return render(p.cfg, def)
 }
 
 func timeOfDay(hour int) string {
@@ -53,7 +55,7 @@ func timeOfDay(hour int) string {
 func (p *Persona) randomNickname() string {
 	names := p.cfg.PersonaNicknames()
 	if len(names) == 0 {
-		return "Nihar"
+		return p.cfg.UserName()
 	}
 	return names[rand.Intn(len(names))]
 }
@@ -129,6 +131,9 @@ type Fact struct {
 
 func (p *Persona) AppendFact(key, value, source string) error {
 	path := p.cfg.LTMFile()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("persona: creating dir for %s: %w", path, err)
+	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("persona: opening %s: %w", path, err)

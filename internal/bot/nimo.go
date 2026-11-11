@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,7 +40,7 @@ func (b *Bot) handleNimo(ctx context.Context, u platform.Update) {
 	}
 
 	if wait := b.checkCooldown(u.UserID, offline); wait > 0 {
-		_, _ = b.adapter.SendMessage(u.ChatID, fmt.Sprintf("⏳ Slow down — try again in %ds.", int(wait.Seconds()+0.999)), nil)
+		_, _ = b.adapter.SendMessage(u.ChatID, b.voice.Text("slowdown", map[string]string{"seconds": strconv.Itoa(int(wait.Seconds() + 0.999))}), nil)
 		return
 	}
 

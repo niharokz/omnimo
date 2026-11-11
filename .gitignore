@@ -1,4 +1,34 @@
+# Secrets and machine-specific settings — never commit
 .env
-config.yml
+.env.*
+!.env.example
+
+# Runtime data (normally lives outside the repo, in ${NOTE_PATH}/data)
+/data/
+/persona/
+*.jsonl
+pending.json
+event.md
+/outbox/
+
+# Build output, logs, test artifacts
 /bin/
+/omnimo
+*.exe
 *.log
+*.test
+*.out
+coverage.*
+
+# Hand-made patches/bundles and backups
+*.patch
+*.zip
+*.bak
+*.orig
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

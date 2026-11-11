@@ -1,0 +1,44 @@
+# config/omnimo.yml — the "chassis": platform, events, Trove, outbox timing,
+# reactions, message routing. Behaviour only: NO secrets, NO paths, NO personal
+# names (those live in .env — see .env.example). Safe to commit.
+#
+# The bot's own wording (/start, /help, denied, error, slowdown) lives in
+# <data>/persona/omnimo.md, not here. Edits apply on the next restart.
+
+platform:
+  active: telegram          # exactly one: telegram | discord | line (discord/line are stubs)
+  telegram:
+    allowed_users: []       # usually left empty: set ALLOWED_USERS in .env instead (both are merged)
+
+events:                     # defaults for new events; the file itself is shared with Kronos
+  defaults:
+    status: open            # open | pending | closed
+    frequency: none         # none | daily | weekly | monthly | quarterly | yearly
+    priority: medium        # high | medium | low
+  pending_ttl_seconds: 1800 # how long a /nimo -e change waits for /event --confirm
+
+trove:                      # /download is a front-end for Trove (the downloader container)
+  url: http://trove:8080    # compose service name on the shared "homelab" network
+  timeout_seconds: 20       # per request; the Bearer token is TROVE_TOKEN_OMNIMO in .env
+
+outbox:                     # folder where Kronos/Trove/`omnimo notify` drop messages (<data>/outbox)
+  poll_seconds: 5
+  max_age_hours: 24         # older messages are moved to outbox/failed/ instead of delivered
+
+reactions:                  # emoji reactions instead of text replies
+  nimo_ack: "❤"
+  note:
+    success: "👍"
+    failure: "👎"
+  download_ack: "👀"
+  event:
+    success: "🎯"
+    failure: "🚫"
+  offline_ack: "🙈"
+  stats_ack: "📊"
+
+message_routing:            # plain (non-command) messages: first matching rule wins
+  - pattern: "^(note|remember)[:,]?\\s"
+    flags: IGNORECASE
+    route: note
+  - default: nimo

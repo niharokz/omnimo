@@ -1,0 +1,60 @@
+# config/nimo.yml — the "brain": AI backends, rate limits, memory/context
+# routing, briefing prompt. Behaviour only: NO secrets, NO paths, NO personal
+# names (those live in .env — see .env.example). Safe to commit.
+#
+# Who Nimo *is* (personality) lives in <data>/persona/nimo.md, not here.
+# Edits to this file apply on the next container restart.
+
+ai:
+  ollama:
+    host: http://ollama:11434            # the compose service name
+    models:                              # .env OLLAMA_MODEL_FAST / OLLAMA_MODEL_DEEP override these
+      fast: qwen2.5:1.5b-instruct-q4_K_M # quick tasks: fact extraction
+      deep: qwen2.5:7b-instruct-q4_K_M   # /nimo answers
+    interactive_timeout_seconds: 15      # /nimo, /nimo -e, `omnimo ask`: someone is waiting, then fall back online
+    background_timeout_seconds: 900      # /nimo --offline, unattended calls: patient, Ollama only
+    edit_interval_seconds: 3             # how often the live status message is edited in --offline mode
+    auto_pull: true                      # pull configured models on startup if missing (RAM-guarded)
+    mem_limit_gb: 12                     # .env OLLAMA_MEM_LIMIT_GB overrides; keep equal to the ollama container's mem_limit
+  online:                                # optional cloud fallback; key = NIMO_ONLINE_API_KEY in .env
+    enabled: false                       # true = always use online first
+    auto_fallback: true                  # if Ollama is slow/down, answer online (only when a key is set)
+    provider: deepseek
+    base_url: "https://api.deepseek.com/v1"
+    temperature: 0.0
+    models:
+      fast: deepseek-v4-flash
+      deep: deepseek-v4-flash
+  backend_emoji:                         # reaction shown on a reply, per backend that produced it
+    ollama: "🙈"
+    deepseek: "🐳"
+
+# Per-user rate limit on /nimo — a call inside the window gets the "slowdown" message.
+nimo:
+  cooldown_seconds: 5
+  offline_cooldown_seconds: 60           # /nimo --offline costs far more, so a longer window
+
+# Optional extra context injected into /nimo answers when the question matches.
+# Files must be readable inside the container (mount them in docker-compose.yml).
+context:
+  max_chars: 1500
+  files: {}
+  #  homelab: /notes/homelab.md          # section name -> file
+  keywords: {}
+  #  homelab: [homelab, docker, server]  # section name -> trigger words
+
+# Prompt for the AI commentary Omnimo adds to Kronos's morning agenda
+# (outbox kind: briefing). Kronos sends the facts; Omnimo writes the commentary.
+briefing:
+  prompt: |
+    Task: give a short morning briefing based on the schedule below.
+
+    Rules:
+    - Maximum 8-10 lines total
+    - Focus on the most important actions first
+    - Mention overdue items before due-today items
+    - Use specific dates and names
+    - Give clear next steps
+    - No long explanations
+    - No motivational speeches
+    - End with one short loving sign-off

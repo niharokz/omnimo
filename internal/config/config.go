@@ -1,18 +1,25 @@
-// Package config loads config.yml and exposes typed accessors, grouped by
-// subsystem to match the YAML's structure. Nothing outside this package
-// touches the YAML map or os.Getenv directly for non-secret values.
+// Package config loads nimo.yml + omnimo.yml and exposes typed accessors,
+// grouped by subsystem. Nothing outside this package touches the YAML map
+// or os.Getenv.
 //
-// Secrets — the ONLY values read from the environment, never from YAML:
+// Rule of thumb: YAML holds behaviour (timeouts, reactions, routing); the
+// environment (.env) holds everything secret or machine/person specific.
+// Environment variables read here (full list with comments: .env.example):
 //
-//	TELEGRAM_BOT_TOKEN   — required when platform.active is "telegram"
-//	ALLOWED_USERS        — comma-separated usernames / numeric chat IDs, merged with YAML
-//	NIMO_ONLINE_API_KEY  — required if the online AI provider is ever reached
+//	Secrets:   TELEGRAM_BOT_TOKEN, NIMO_ONLINE_API_KEY, TROVE_TOKEN_OMNIMO
+//	Identity:  ALLOWED_USERS, NOTIFY_CHAT_ID, OMNIMO_USER_NAME, OMNIMO_USER_NICKNAMES
+//	Models:    OLLAMA_MODEL_FAST, OLLAMA_MODEL_DEEP, OLLAMA_MEM_LIMIT_GB (override YAML)
+//	Layout:    OMNIMO_DATA_DIR (container-internal data dir, default /data),
+//	           NIMO_CONFIG, OMNIMO_CONFIG (config file locations)
+//
+// Every data file lives under DataDir(); there are no per-file path keys.
 package config
 
 import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,7 +34,7 @@ import (
 //
 // Since omnimo 0.2, config is split across two files — nimo.yml (AI/persona/
 // memory/context, the "brain") and omnimo.yml (platform/paths/events/
-// download/reactions/stats/routing, the "chassis") — merged into one flat
+// trove/reactions/stats/routing, the "chassis") — merged into one flat
 // map at load time so every dot-notation accessor below keeps working
 // unchanged regardless of which file a key actually lives in. See
 // ResolveConfigPaths for how the two file paths are chosen.
@@ -202,6 +209,25 @@ func (c *Config) getStringSlice(key string) []string {
 	return out
 }
 
+// envString returns the trimmed environment variable, or def when unset/blank.
+func envString(name, def string) string {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	return def
+}
+
+// splitList splits a comma-separated env value, dropping blanks.
+func splitList(v string) []string {
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // ── Secrets (env only) ───────────────────────────────────────────────────
 
 func (c *Config) TelegramBotToken() string { return os.Getenv("TELEGRAM_BOT_TOKEN") }
@@ -232,6 +258,10 @@ func (c *Config) Validate() {
 		log.Printf("config: WARNING — NIMO_ONLINE_API_KEY is not set, but the online AI provider " +
 			"is enabled or configured as a fallback — /nimo will error out if it's ever reached")
 	}
+	if c.TroveToken() == "" {
+		log.Printf("config: WARNING — TROVE_TOKEN_OMNIMO is not set — /download will answer " +
+			"with an error until it is")
+	}
 }
 
 // ── Platform (omnimo.yml: platform.*) ───────────────────────────────────────
@@ -241,8 +271,16 @@ func (c *Config) PlatformActive() string { return c.getString("platform.active",
 // ── AI: Ollama (nimo.yml: ai.ollama.*) ──────────────────────────────────────
 
 func (c *Config) OllamaHost() string { return c.getString("ai.ollama.host", "http://ollama:11434") }
-func (c *Config) ModelFast() string  { return c.getString("ai.ollama.models.fast", "") }
-func (c *Config) ModelDeep() string  { return c.getString("ai.ollama.models.deep", "") }
+
+// ModelFast / ModelDeep: OLLAMA_MODEL_FAST / OLLAMA_MODEL_DEEP in .env win
+// over ai.ollama.models.* in nimo.yml, so switching a model is a one-line
+// .env edit plus a restart (`omnimo models list` shows what is installed).
+func (c *Config) ModelFast() string {
+	return envString("OLLAMA_MODEL_FAST", c.getString("ai.ollama.models.fast", ""))
+}
+func (c *Config) ModelDeep() string {
+	return envString("OLLAMA_MODEL_DEEP", c.getString("ai.ollama.models.deep", ""))
+}
 func (c *Config) InteractiveTimeoutSeconds() int {
 	return c.getInt("ai.ollama.interactive_timeout_seconds", 15)
 }
@@ -252,8 +290,19 @@ func (c *Config) BackgroundTimeoutSeconds() int {
 func (c *Config) OllamaEditIntervalSeconds() int {
 	return c.getInt("ai.ollama.edit_interval_seconds", 3)
 }
-func (c *Config) OllamaAutoPull() bool      { return c.getBool("ai.ollama.auto_pull", true) }
-func (c *Config) OllamaMemLimitGB() float64 { return c.getFloat("ai.ollama.mem_limit_gb", 12) }
+func (c *Config) OllamaAutoPull() bool { return c.getBool("ai.ollama.auto_pull", true) }
+
+// OllamaMemLimitGB is the RAM cap used by the auto-pull guard. OLLAMA_MEM_LIMIT_GB
+// in .env (the same value docker-compose uses for the ollama container's
+// mem_limit) wins over ai.ollama.mem_limit_gb.
+func (c *Config) OllamaMemLimitGB() float64 {
+	if v := envString("OLLAMA_MEM_LIMIT_GB", ""); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			return f
+		}
+	}
+	return c.getFloat("ai.ollama.mem_limit_gb", 12)
+}
 
 // ── AI: Online provider (nimo.yml: ai.online.* / ai.backend_emoji.*) ────────
 
@@ -283,38 +332,48 @@ func (c *Config) NimoOfflineCooldownSeconds() int {
 	return c.getInt("nimo.offline_cooldown_seconds", 60)
 }
 
-// ── Persona (nimo.yml: persona.*) ────────────────────────────────────────────
+// ── Identity (env: who the bot talks to) ─────────────────────────────────
 
+// UserName is how the persona files refer to the owner ({{user}}).
+func (c *Config) UserName() string { return envString("OMNIMO_USER_NAME", "friend") }
+
+// PersonaNicknames are the names Nimo may address the user by; one is picked
+// per prompt. OMNIMO_USER_NICKNAMES (comma-separated) defaults to the user name.
 func (c *Config) PersonaNicknames() []string {
-	if n := c.getStringSlice("persona.nicknames"); len(n) > 0 {
+	if n := splitList(os.Getenv("OMNIMO_USER_NICKNAMES")); len(n) > 0 {
 		return n
 	}
-	return []string{"Nihar"}
+	return []string{c.UserName()}
 }
 
-func (c *Config) PersonaFallback() string {
-	return c.getString("persona.fallback", "You are Nimo, Nihar's warm AI companion. Plain text only.")
+// ── Data layout (env: OMNIMO_DATA_DIR) ───────────────────────────────────────
+//
+// One read-write directory holds everything Omnimo writes or shares with
+// Kronos/Trove. Inside the container it is /data (docker-compose.yml mounts
+// ${NOTE_PATH}/data there); file names are fixed, not configurable.
+
+// DataDir is the container-internal data directory.
+func (c *Config) DataDir() string { return envString("OMNIMO_DATA_DIR", "/data") }
+
+func (c *Config) dataPath(parts ...string) string {
+	return filepath.Join(append([]string{c.DataDir()}, parts...)...)
 }
 
-// ── Paths (omnimo.yml: paths.*) ──────────────────────────────────────────────
+func (c *Config) EventsFile() string  { return c.dataPath("event.md") }     // shared with Kronos
+func (c *Config) PendingFile() string { return c.dataPath("pending.json") } // /event confirmations
+func (c *Config) NoteFile() string    { return c.dataPath("notes.md") }     // /note appends here
+func (c *Config) NotesDir() string    { return c.dataPath("notes") }        // /note --new files
+func (c *Config) LTMFile() string     { return c.dataPath("memory.jsonl") } // long-term facts
+func (c *Config) OutboxDir() string   { return c.dataPath("outbox") }       // Kronos/Trove/CLI -> Omnimo
 
-func (c *Config) NotesRoot() string { return c.getString("paths.notes_root", "/notes") }
-func (c *Config) PersonaFile() string {
-	return c.getString("paths.persona_file", "/notes/data/nimo.md")
-}
-func (c *Config) EventsFile() string { return c.getString("paths.events", "/notes/data/event.md") }
-func (c *Config) PendingFile() string {
-	return c.getString("paths.pending", "/notes/data/pending.json")
-}
-func (c *Config) NoteFile() string {
-	return c.getString("paths.note_file", "/notes/data/notes.md")
-}
+// PersonaDir holds the editable personality files (see internal/persona).
+func (c *Config) PersonaDir() string { return c.dataPath("persona") }
 
-// NotesDir is a directory (distinct from NoteFile's single running log)
-// that /note --new / -n writes one fresh timestamped file per note into.
-func (c *Config) NotesDir() string {
-	return c.getString("paths.notes_dir", "/notes/data/notes")
-}
+// NimoPersonaFile is the AI persona: Nimo's system prompt.
+func (c *Config) NimoPersonaFile() string { return filepath.Join(c.PersonaDir(), "nimo.md") }
+
+// OmnimoVoiceFile is the bot voice: start/help/denied/error/slowdown texts.
+func (c *Config) OmnimoVoiceFile() string { return filepath.Join(c.PersonaDir(), "omnimo.md") }
 
 // ── Context routing (nimo.yml: context.*) — for /nimo ──────────────────────
 
@@ -348,12 +407,6 @@ func (c *Config) ContextKeywords() map[string][]string {
 
 func (c *Config) ContextMaxChars() int { return c.getInt("context.max_chars", 1500) }
 
-// ── Memory (nimo.yml: memory.*) ──────────────────────────────────────────────
-
-func (c *Config) LTMFile() string {
-	return c.getString("memory.ltm_file", "/notes/data/memory.jsonl")
-}
-
 // ── Events (omnimo.yml: events.*) ────────────────────────────────────────────
 
 func (c *Config) EventDefault(field string) string {
@@ -363,33 +416,20 @@ func (c *Config) EventDefault(field string) string {
 
 func (c *Config) PendingTTLSeconds() int { return c.getInt("events.pending_ttl_seconds", 1800) }
 
-// ── Downloads (omnimo.yml: download.*) ──────────────────────────────────────
+// ── Trove (omnimo.yml: trove.*) ─────────────────────────────────────────────
+//
+// /download is a thin front-end for Trove, the homelab downloader; Omnimo
+// downloads nothing itself. See internal/trove.
 
-func (c *Config) DownloadDir() string { return c.getString("download.dir", "/downloads") }
-func (c *Config) DownloadJobsFile() string {
-	return c.getString("download.jobs_file", "/notes/data/downloads.json")
-}
-func (c *Config) DownloadConcurrency() int { return c.getInt("download.concurrency", 2) }
-func (c *Config) DownloadTimeoutSeconds() int {
-	return c.getInt("download.timeout_seconds", 21600)
-}
-func (c *Config) DownloadProgressIntervalSeconds() int {
-	return c.getInt("download.progress_interval_seconds", 30)
-}
+// TroveURL is Trove's address on the shared Docker network (no Cloudflare hop).
+func (c *Config) TroveURL() string { return c.getString("trove.url", "http://trove:8080") }
 
-// DownloadRateLimitKBps caps bandwidth per job in KB/s; 0 means unlimited.
-// Applied to wget/yt-dlp subprocess flags and the native downloader's own
-// token-bucket throttle. transmission-cli has no reliable equivalent flag
-// across versions, so torrent jobs are not rate-limited — see
-// ARCHITECTURE.md.
-func (c *Config) DownloadRateLimitKBps() int { return c.getInt("download.rate_limit_kbps", 0) }
+// TroveTimeoutSeconds bounds each request to Trove.
+func (c *Config) TroveTimeoutSeconds() int { return c.getInt("trove.timeout_seconds", 20) }
 
-// DownloadHistoryRetentionHours is how long a completed/failed/cancelled/
-// interrupted job is kept around for /download --history before the
-// periodic sweep prunes it. 0 disables pruning.
-func (c *Config) DownloadHistoryRetentionHours() int {
-	return c.getInt("download.history_retention_hours", 72)
-}
+// TroveToken is Omnimo's Bearer token for Trove. Secret: .env only, never
+// YAML, and never logged.
+func (c *Config) TroveToken() string { return strings.TrimSpace(os.Getenv("TROVE_TOKEN_OMNIMO")) }
 
 // ── Reactions (omnimo.yml: reactions.*) ──────────────────────────────────────
 
@@ -461,16 +501,8 @@ func (c *Config) MessageRouting() []RoutingRule {
 	return rules
 }
 
-// ── Help text (omnimo.yml: help_text) ───────────────────────────────────────
-
-func (c *Config) HelpText() string {
-	return strings.TrimSpace(c.getString("help_text", ""))
-}
-
 // ── Outbox (Kronos/omnimo-cli → Omnimo message folder, see internal/outbox
 // and ARCHITECTURE.md's "Outbox contract" section) ──────────────────────
-
-func (c *Config) OutboxDir() string { return c.getString("outbox.dir", "/notes/data/outbox") }
 
 func (c *Config) OutboxPollSeconds() int { return c.getInt("outbox.poll_seconds", 5) }
 

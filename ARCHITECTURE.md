@@ -1,71 +1,157 @@
-# omnimo — architecture (internal, no secrets)
+# omnimo — architecture (v1.0.1)
 
-## Shape
+> Read this file first. It is the complete map of the repo: every file, every
+> setting, every data file. If you change behaviour, update it here.
+> No secrets, no host paths and no personal names appear in this repo or in
+> this document — those live in the git-ignored `.env`.
+
+## What Omnimo is
+
+One Go binary (`omnimo`) with subcommands, run as a container next to Ollama:
+
+| Subcommand | Purpose |
+|---|---|
+| `omnimo serve` | the Telegram bot service (default container command) |
+| `omnimo ask [--offline] "<q>"` | one-shot question from the host shell |
+| `omnimo notify [--kind notice\|alert] [--title T] "<text>"` | drop a message into the outbox |
+| `omnimo models list\|pull\|rm\|update` | see and manage Ollama models |
+| `omnimo persona show\|path\|reset` | see and manage the personality files |
+| `omnimo health` | PASS/FAIL check of Ollama, Trove, outbox, events |
+| `omnimo version` | prints `1.0.1` (`internal/version`) |
+
+Responsibilities: talk to the user on Telegram (`/nimo`, `/note`, `/event`,
+`/done`, `/download`, `/stats`), answer with a local Ollama model (online
+DeepSeek as optional fallback), own the shared `event.md`, and be the **only
+process that sends Telegram messages** (Kronos, Trove and the CLI hand it
+messages through the outbox folder). `/download` is a thin front-end for
+the separate **Trove** downloader.
+
+## Where things live — the three buckets
+
+| Bucket | Where | Holds | In git? |
+|---|---|---|---|
+| **Secrets & machine/person settings** | `.env` (template: `.env.example`) | tokens, user name, allowed users, model overrides, host path `NOTE_PATH` | `.env` never; `.env.example` yes |
+| **Behaviour** | `config/nimo.yml`, `config/omnimo.yml` | timeouts, reactions, routing, defaults, briefing prompt | yes (no secrets/paths/names inside) |
+| **Personality + runtime data** | host `${NOTE_PATH}/data/` = container `/data` | `persona/nimo.md`, `persona/omnimo.md`, `event.md`, `notes.md`, `notes/`, `memory.jsonl`, `pending.json`, `outbox/` | never (outside the repo) |
+
+### Environment variables (template with comments: `.env.example`; read only in `internal/config`)
+
+| Variable | Required | Read by | Meaning |
+|---|---|---|---|
+| `NOTE_PATH` | yes | compose only | host folder containing `data/`; mounted at `/data` |
+| `TZ` | no | compose | timezone (default UTC) |
+| `TELEGRAM_BOT_TOKEN` | yes | `config.TelegramBotToken` | bot token |
+| `TROVE_TOKEN_OMNIMO` | for /download | `config.TroveToken` | Trove Bearer token (never logged) |
+| `NIMO_ONLINE_API_KEY` | if online AI used | `config.OnlineAPIKey` | DeepSeek key |
+| `ALLOWED_USERS` | yes | `config.AllowedUsers` | usernames/ids, comma-separated (merged with the YAML list) |
+| `NOTIFY_CHAT_ID` | for outbox | `config.NotifyChatID` | chat id that receives outbox messages |
+| `OMNIMO_USER_NAME` | no (`friend`) | `config.UserName` | fills `{{user}}` in persona files |
+| `OMNIMO_USER_NICKNAMES` | no | `config.PersonaNicknames` | comma list Nimo may use |
+| `OLLAMA_MODEL_FAST`, `OLLAMA_MODEL_DEEP` | no | `config.ModelFast/ModelDeep` | override `ai.ollama.models.*` |
+| `OLLAMA_MEM_LIMIT_GB` | no (12) | compose + `config.OllamaMemLimitGB` | RAM cap for the ollama container and the auto-pull guard |
+| `OLLAMA_CPUS`, `OLLAMA_NUM_THREADS` | no | compose (ollama service) | CPU limits |
+| `OMNIMO_DATA_DIR` | fixed `/data` | `config.DataDir` | set by compose; container-internal, not a user setting |
+| `NIMO_CONFIG`, `OMNIMO_CONFIG` | fixed | `config.ResolveConfigPaths` | set by compose to `/app/config/*.yml` |
+
+`docker-compose.yml` passes **only** these into the omnimo container through
+`environment:` (no `env_file`), so the shared global `.env` on the server does
+not leak other stacks' secrets into it.
+
+### Data directory layout (`config.DataDir()`; file names are fixed)
+
+| Path in `/data` | Written by | Notes |
+|---|---|---|
+| `event.md` (+ `event.md.lock`) | `internal/events` — **shared with Kronos and Natlas v2** | see "Shared events file" |
+| `pending.json` | `internal/events` | `/nimo -e` change awaiting `/event --confirm` |
+| `notes.md` | `bot/note.go` | `/note` appends one line each |
+| `notes/` | `bot/note.go` | `/note --new` writes one file per note |
+| `memory.jsonl` | `internal/persona` | long-term facts, one JSON object per line |
+| `outbox/`, `outbox/failed/` | Kronos, Trove, `omnimo notify` write; `internal/outbox` reads | see "Outbox contract" |
+| `persona/nimo.md` | user edits; seeded from the embedded default | AI persona (system prompt) |
+| `persona/omnimo.md` | user edits; seeded from the embedded default | the bot's fixed messages |
+
+## Personality (`internal/persona`)
+
+Two plain markdown files in `<data>/persona/`, created from the defaults
+embedded in the binary (`internal/persona/defaults/*.md`, `go:embed`) the first
+time `omnimo serve` runs. Existing files are never overwritten. Both are
+re-read on **every message** — edit, save, done; no restart.
+
+- **`nimo.md` — the AI persona.** The system prompt. HTML comments and the
+  first `# title` line are stripped; `{{user}}` becomes `OMNIMO_USER_NAME`.
+  `Persona.BuildSystemPrompt` appends date/time, a nickname
+  (`OMNIMO_USER_NICKNAMES`), mood (`strict`/`hyped`/`warm`, from overdue events
+  and the closing streak), the 3 newest long-term facts and any routed
+  context. Missing or empty file → embedded default.
+- **`omnimo.md` — the bot voice.** One `## key` section per message: `start`,
+  `help`, `denied`, `error`, `slowdown` (`{{seconds}}`). `persona.Voice.Text(key,
+  vars)`; a missing or empty section falls back to the default for that key.
+
+CLI: `omnimo persona path` (where the files are), `show [nimo|omnimo]` (what is
+used now), `reset <name>` (restore the default; the old file is kept as
+`*.bak`). In Docker: `docker exec -it omnimo /app/omnimo persona show`. On the
+host, edit `${NOTE_PATH}/data/persona/*.md` directly.
+
+## Models (`cmd/omnimo/models.go`, `internal/ai/providers/ollama`)
+
+`omnimo models list` shows every installed model with size, date and whether it
+serves the **fast** or **deep** tier, a `(!)` when it exceeds the RAM cap, and
+any configured-but-missing model with the exact pull command. Change a tier by
+setting `OLLAMA_MODEL_FAST` / `OLLAMA_MODEL_DEEP` in `.env` and restarting; with
+`ai.ollama.auto_pull` the new model is pulled in the background on startup
+(RAM-guarded, see below). `models update` with no name re-pulls every configured
+model; `pull <name>` and `rm <name>` do what they say.
+
+## Package map
 
 ```
-cmd/omnimo/main.go        — serve | ask | models | health subcommands
+cmd/omnimo/               main.go (dispatch, serve, ask, notify) · health.go · models.go · persona.go
 internal/
-  config/                  — nimo.yml + omnimo.yml + .env loader, typed accessors
-  ai/                      — Tier/Mode types + Provider interface (no deps on providers)
-  ai/providers/ollama/      — local models: chat/stream, list/pull/delete, RAM-aware ensure
-  ai/providers/deepseek/    — OpenAI-compatible online provider
-  brain/                    — orchestrates mode/tier/fallback; the only package importing
-                               both ai and its concrete providers
-  platform/                 — Adapter interface, Keyboard/Button/Update/Callback types
-  platform/adapters/telegram/ — full implementation
-  platform/adapters/discord/  — stub (compiles, returns ErrNotImplemented)
-  platform/adapters/line/     — stub
-  events/                    — events YAML CRUD (shared file, cross-process flock,
-                               canonical schema — see "Shared events file" below),
-                               pending confirmations
-  filelock/                   — tiny reusable flock(2) wrapper; internal/events uses it, and
-                               it's meant to be copied as-is into Kronos/Natlas v2
-  outbox/                      — Kronos/omnimo-cli → Omnimo message folder (see "Outbox
-                               contract" below); the only thing that calls Telegram with
-                               unprompted messages
-  download/                  — job queue, concurrency, pause/resume/cancel/retry/history,
-                               native resumable HTTP downloader, persistence
-  persona/                   — persona load, mood/streak, nickname, long-term facts
-  stats/                      — host health report
-  bot/                         — ties config+brain+events+persona+download+outbox to one
-                               platform.Adapter; one file per command (see "bot package
-                               layout" below)
+  version/                 Version constant
+  config/                  .env + two YAML files -> typed accessors; data layout; ResolveConfigPaths
+  ai/                      Tier/Mode types + Provider/StreamingProvider interfaces
+  ai/providers/ollama/     chat/stream, list/pull/delete, RAM-aware EnsureModels
+  ai/providers/deepseek/   OpenAI-compatible online provider + account balance
+  brain/                   interactive/background mode, fast/deep tier, online fallback
+  persona/                 persona.go (prompt, mood, LTM) · files.go (embed, seed, reset) · voice.go · defaults/
+  platform/                Adapter interface, Keyboard/Button/Update/Callback types, registry
+  platform/adapters/       telegram (live) · discord, line (stubs)
+  events/                  event.md CRUD, shared schema, flock, pending confirmations
+  filelock/                tiny flock(2) wrapper (copyable into Kronos/Natlas)
+  outbox/                  outbox folder -> Telegram delivery; Write() for producers
+  trove/                   client for the Trove downloader API
+  stats/                   host health report for /stats
+  bot/                     one file per command; the only package that knows every piece
+scripts/gen-index.sh       regenerates the function index at the end of this file
+config/                    nimo.yml, omnimo.yml (behaviour, committed)
 ```
 
-Dependency direction: `bot` depends on everything; `brain` depends on `ai`
-+ the provider packages; `outbox` depends on `brain`, `persona`, `ai`,
-`config`, `platform` (for the briefing-commentary call and to send); nothing
-in `ai`, `events`, `persona`, `download`, `filelock`, or `platform` depends
-on `bot` or on each other except where noted (`download` imports `platform`
-for the `Keyboard` type and a `Notifier` interface it defines itself;
-`events` imports `filelock`). No import cycles.
+Dependency direction: `bot` depends on everything; `brain` on `ai` + providers;
+`outbox` on `brain`, `persona`, `ai`, `config`, `platform`; `persona` on `config`
++ `events`; `events` on `filelock`; `trove` and `ai` on nothing in the repo. No
+import cycles.
 
 ## `bot` package layout
 
-Each command's full handler chain lives in its own file; `bot.go` holds
-only the `Bot` type, wiring, auth helpers, the top-level callback
-dispatcher, and panic recovery (shared across every handler, applied once
-in `Bot.Start`, not per-handler):
+`bot.go` holds only the `Bot` type, wiring, auth, the callback dispatcher and
+panic recovery; every command has its own file:
 
 ```
-bot.go        — Bot struct, New(), Start(), isAllowed(), deny(), handleCallback, panic recovery wrappers
-start.go      — /start, /help
-nimo.go       — /nimo, /nimo --offline, /nimo -e dispatch, per-user cooldown, fact extraction
-note.go       — /note, /n (append mode and --new/-n timestamped-file mode)
-event.go      — /event, /e, parseEditIntent (shared with /nimo -e), pending confirm/cancel
-done.go       — /done
-download.go   — /download, /d, its callback handler, batch/--audio/--history parsing
-stats.go      — /stats
-plaintext.go  — plain-text routing, unknown-command fallback
-helpers.go    — stateless text/JSON helpers shared by several commands
-router.go     — /nimo context-file routing (keyword matching → file contents)
+bot.go        Bot struct, New, Start, isAllowed, deny, handleCallback, panic recovery
+start.go      /start, /help (text from persona/omnimo.md)
+nimo.go       /nimo, --offline, -e dispatch, per-user cooldown, fact extraction
+note.go       /note, /n (append and --new/-n file modes)
+event.go      /event, /e, parseEditIntent (shared with /nimo -e), confirm/cancel
+done.go       /done
+download.go   /download, /d: Trove front-end, status lines, buttons, dl:<action>:<id> callbacks
+stats.go      /stats (+ DeepSeek balance line)
+plaintext.go  plain-text routing, unknown-command fallback
+router.go     /nimo context routing (keywords -> files, config context.*)
+helpers.go    stateless text/JSON helpers
 ```
 
-`parseEditIntent` lives in `event.go` rather than `nimo.go` even though
-`/nimo -e` is its most visible caller: it's genuinely about the events
-schema (the JSON shape it parses into, the existing-IDs it matches against)
-and is called identically by `/event --add`/`--edit` — a judgment call
-where the task split's file list was ambiguous.
+`parseEditIntent` lives in `event.go` (not `nimo.go`) because it is about the
+events schema and is used identically by `/event --add/--edit`.
 
 ## Core interfaces
 
@@ -123,7 +209,7 @@ on restart — acceptable for a soft rate limit, not a security control.
 
 ## Model management & the RAM guard (`internal/ai/providers/ollama/ensure.go`)
 
-`EnsureModels` diffs `ai.ollama.models.{fast,deep}` against what's already
+`EnsureModels` diffs `ModelFast()`/`ModelDeep()` (`.env` override, else `ai.ollama.models.*`) against what's already
 pulled (`/api/tags`). For anything missing, it estimates the model's size
 from its tag name — a regex for a parameter count (`7b`, `1.5b`, ...)
 combined with a quantization guess from the tag (`q4`, `q8`, `fp16`, ...).
@@ -145,93 +231,107 @@ Pulling itself runs in the background at startup (`cmd/omnimo/main.go`'s
 loaded throughout; the next request after a pull finishes just picks up
 the new model, no restart needed.
 
-## Download manager (`internal/download/`)
+## Downloads via Trove (`internal/trove/`, `internal/bot/download.go`)
 
-Split across three files: `download.go` (Manager, Job, queue/workers,
-pause/resume/cancel/retry/delete, history, persistence), `native.go` (the
-resumable HTTP downloader, rate-limit throttle, pre-flight disk check), and
-`classify.go` (pure URL classification — covered by `classify_test.go`).
+**Omnimo downloads nothing itself.** `/download` is a thin Telegram
+front-end for **Trove**, the homelab downloader container (separate compose
+project, same `homelab` Docker network, `http://trove:8080` — internal, no
+Cloudflare hop). Trove picks the tool (aria2 / yt-dlp / gallery-dl /
+monolith), queues, retries, files the result and keeps the history; the
+contract is Trove's `API.md` (v1). The old in-process download manager
+(queue, native resumable downloader, yt-dlp/transmission-cli subprocesses,
+`downloads.json`) is gone, and with it ffmpeg, transmission-cli, python3
+and yt-dlp from the image and the `/downloads` mount from compose.
 
-- **Queue + concurrency**: `download.concurrency` worker goroutines
-  (default 2) pull job IDs off a buffered channel. More jobs than that
-  just show "⏳ Queued".
-- **Classification** (`classify.go`): magnet/`.torrent` → `KindTorrent`
-  (transmission-cli). A URL whose path clearly ends in a known
-  downloadable-file extension → `KindDirect` (native downloader,
-  below) — skips yt-dlp entirely. Everything else → `KindYtdlp`: yt-dlp is
-  tried first (hundreds of supported sites), and if yt-dlp's own output
-  says the URL is unsupported, the job is reclassified to `KindDirect` and
-  retried through the native downloader.
-- **Native downloader** (`native.go`, `KindDirect` jobs): plain
-  `net/http`, no subprocess. Writes to `<name>.part`, resuming from that
-  file's existing size via a `Range: bytes=N-` request if present; renames
-  to the final name on success. Rate-limited via a sleep-based token
-  bucket (`download.rate_limit_kbps`, 0 = unlimited) on the copy loop.
-  Pre-flight: a HEAD request for `Content-Length`, compared against free
-  disk space on the destination filesystem (`syscall.Statfs`) — refuses
-  before starting if it won't fit, with no subprocess/job spawned.
-- **Audio-only** (`--audio`/`-a` on `/download`): passes `-x
-  --audio-format mp3` to yt-dlp. Ignored for `KindDirect`/`KindTorrent`
-  jobs (nothing to extract from).
-- **Batch**: `/download <url1> <url2> ...` (space- or newline-separated)
-  enqueues one job per URL and replies with a short "Queued N
-  download(s)." summary instead of one message per job.
-- **Progress**: subprocess stdout+stderr merged, scanned on `\n` *or* `\r`
-  (tools differ on which they use for progress), `%` extracted via regex,
-  filename extracted via a per-tool pattern, status message edited at most
-  once per `download.progress_interval_seconds`. The native downloader
-  tracks bytes directly instead of scanning text. Both paths maintain a
-  rolling `SpeedBps` estimate and show a "`X KB/s, ETA Ym Zs`" suffix in the
-  status line once a total size is known.
-- **Pause/resume/cancel**:
-  - Subprocess jobs (yt-dlp, transmission-cli): `SIGSTOP`/`SIGCONT`/
-    `SIGKILL` sent to the whole process group (`Setpgid: true` + negative
-    pid to `syscall.Kill`) — unchanged from before, works identically
-    across tools and also suspends/kills children (e.g. ffmpeg under
-    yt-dlp).
-  - Native downloader jobs: no OS process to signal, so each running
-    native job gets its own cancellable `context.Context`
-    (`Manager.natives`); Pause/Cancel cancel it, and the copy loop checks
-    the context **between** chunks (never mid-chunk), so the `.part` file
-    is always left at a clean, resumable byte boundary — this is also how
-    graceful shutdown works (see below). Resume re-queues the job, which
-    restarts the native downloader fresh against the existing `.part`
-    file's size.
-- **Graceful shutdown on SIGTERM**: `main.go`'s `signal.NotifyContext`
-  cancellation propagates into any in-flight native download's context,
-  which (as above) finishes its current chunk and marks itself `paused`
-  rather than being torn down mid-write. Subprocess-based jobs (yt-dlp,
-  transmission-cli, still using OS signals) keep the pre-existing
-  behavior — they're left running at cancellation and come back as
-  `interrupted` on the next `RecoverOnStartup`, same as before this task;
-  improving that would mean either a SIGSTOP-on-shutdown convention or a
-  longer shutdown grace window, both deferred as out of scope here since
-  the task's own instruction was to focus this particular improvement on
-  the native downloader path.
-- **History** (`/download --history`): completed/failed/cancelled/
-  interrupted jobs are kept (not deleted on completion) so they're
-  available to `--history`; `download.history_retention_hours` (default
-  72) controls how long they stick around before a periodic sweep
-  (`historySweepLoop`, hourly, plus once at `RecoverOnStartup`) prunes
-  them. Manual delete via the 🗑️ button is unaffected and still immediate.
-- **Rate limiting** (`download.rate_limit_kbps`, 0 = unlimited): applied to
-  yt-dlp (`--limit-rate`) and the native downloader (token-bucket throttle
-  on its copy loop). **Not applied to transmission-cli** — it has no
-  bandwidth-limit flag that's reliable across the versions this image
-  might run, so torrent jobs are unthrottled regardless of this setting.
-  This is an intentional, documented limitation, not an oversight.
-- **Persistence**: the full job map is written to `download.jobs_file` on
-  every state change, **atomically** — a temp file in the same directory,
-  fsynced, then renamed over the real path (mirrors
-  `internal/events.Store.write`'s pattern) — so a crash or a concurrent
-  save mid-write can't corrupt it. `RecoverOnStartup` marks any job still
-  `running` or `paused` from before a restart as `interrupted` (its
-  subprocess/native download is gone; only `🔁 retry` can continue it —
-  torrents resume from existing pieces, the native downloader resumes from
-  its `.part` file's byte offset, yt-dlp restarts the file but keeps
-  `.part` data where it can).
-- **Safety net**: `download.timeout_seconds` (default 6h) kills a
-  subprocess job outright regardless of pauses.
+**Auth**: `Authorization: Bearer $TROVE_TOKEN_OMNIMO` (`.env` only; never in
+YAML, never logged, never in an error string, not printed by `%v` of the
+client). The token needs `scope: write`.
+
+**Config** (`config/omnimo.yml`): `trove.url` (default `http://trove:8080`) and
+`trove.timeout_seconds` (default 20, per request). Accessors:
+`Config.TroveURL/TroveTimeoutSeconds/TroveToken`. `Config.Validate` warns at
+startup if the token is empty.
+
+### `internal/trove` — the client
+
+One method per endpoint Omnimo uses, typed structs, no state:
+
+| Method | Endpoint |
+|---|---|
+| `Add(ctx, AddRequest{Text, Preset})` → `[]AddResult` | `POST /api/v1/jobs` |
+| `List(ctx, state, limit)` → `[]Job` | `GET /api/v1/jobs?state=open\|pending\|closed&limit=N` |
+| `Action(ctx, id, pause\|resume\|cancel\|retry\|restart)` → `*Job` | `POST /api/v1/jobs/{id}/{action}` |
+| `Delete(ctx, id, withFiles)` | `DELETE /api/v1/jobs/{id}[?files=true]` |
+| `Health(ctx)` | `GET /api/v1/health` (no token) |
+
+Errors are written to be shown to the user as-is: `ErrUnreachable`
+("Trove is unreachable: …", also covers timeouts), `ErrNoToken`, and
+`*APIError` for non-2xx (401 → "token rejected by Trove — check
+TROVE_TOKEN_OMNIMO…", 403 → read-only token, 429 → locked out, otherwise
+Trove's own `error` text; a non-JSON proxy error falls back to "Trove
+answered HTTP 502"). `IsUnauthorized/IsConflict/IsNotFound` classify them.
+Job ids are validated (`^[A-Za-z0-9._-]{1,64}$`) before being put in a URL
+path. Redirects are never followed, so the token can only go to the
+configured host. Unknown JSON fields are ignored (Trove can add fields
+without breaking Omnimo).
+
+### `/download` behaviour (`bot/download.go`)
+
+| Input | Trove call | Reply |
+|---|---|---|
+| `/download <links…>` (`/d`) | `POST /jobs {"text": <whole message>}` | 👀 reaction; **no text on success**. Only a refused link ("❌ <url>: <reason>") or a duplicate gets a reply, all in one message |
+| `/download --audio <link>` (`-a`) | same + `"preset": "audio"` | same |
+| `/download` (also when only `-a` is given) | `GET /jobs?state=open`, then `state=pending` | numbered status lines + one button row per job |
+| `/download --history` | `GET /jobs?state=closed&limit=15` | numbered status lines, no buttons |
+| button `dl:<action>:<id>` | `POST /jobs/{id}/{action}` or `DELETE /jobs/{id}` | list message is redrawn in place |
+
+Trove extracts the links itself, so the whole message goes through
+(`Update.Text`; the joined args if a platform doesn't fill it). Duplicates
+("same link + same preset = same job id"): a finished job is reported as
+`already downloaded: <title>`, one still in flight as
+`already in Trove (<status>): <title>`.
+
+**Status line**: `▶ 62.4% · 412 MB/660 MB · 8.2 MB/s · 30s — <title>`
+(binary units labelled MB/GB, same as Trove's own progress strings). Other
+statuses: `⏳ queued`, `⏸ paused at 40.0%`, `🔄 retrying (attempt 2) — …: <error>`,
+`🔍 resolving`, `🌱 seeding`, `✅ <title>`, `⚠️ partial (9/10)`, `❌ failed — …: <error>`,
+`⏹ cancelled`. A playlist parent adds `3/12 items`. Title falls back to the
+link, then the id.
+
+**Buttons** follow Trove's status table. Every label carries the job's
+number in the list (`⏸ 2` acts on line 2):
+
+| status | buttons |
+|---|---|
+| `queued` | pause · cancel · delete |
+| `paused`, `retrying` | resume (retrying: "= now") · cancel · delete |
+| `resolving`, `downloading` | pause · cancel |
+| `seeding` | cancel (stops seeding, keeps files) |
+| `partial`, `failed`, `cancelled` | retry · delete |
+| `completed` | delete |
+
+Delete is never offered on an active job, and `restart` (which wipes partial
+data) is deliberately not exposed. Callback data stays `dl:<action>:<id>`
+(well under Telegram's 64 bytes). After a tap the handler re-lists and edits
+the same message; a 409/404 answers "That action no longer applies — the job
+has moved on." and still redraws. The list shows at most 25 jobs ("…and N
+more").
+
+**Notifications are not Omnimo's job here.** Trove writes completion
+(`notice`) and failure (`alert`) messages into the outbox folder itself
+(`source: "trove"`); the outbox consumer below delivers them unchanged.
+
+**Health**: `omnimo health` checks `GET /api/v1/health`, plus one cheap
+authenticated call (`List`) so a wrong or missing token fails there instead
+of on the first `/download`.
+
+**Known limits**: one Trove token means every allowed Telegram user sees
+the same jobs (it's a single-user bot); the list isn't live — it refreshes
+on a tap or when `/download` is sent again; there is no `--force` (a link
+Trove already finished can't be re-downloaded from Telegram); a pause/cancel
+that Trove applies asynchronously may still show the previous state in the
+redraw until the next tap. `downloads.json` from the old manager is left on
+disk and nothing reads it.
 
 ## Outbox contract (`internal/outbox/`)
 
@@ -243,8 +343,8 @@ and messages survive Omnimo being down — they just wait in the folder.
 **Kronos is coded against this section** (plus `internal/outbox.Message`),
 so keep both exact.
 
-**Folder**: `outbox.dir` (default `/notes/data/outbox`, host
-`${NOTE_PATH}/data/outbox` — see `.env.example`). `outbox.dir/failed/` holds anything
+**Folder**: `<data>/outbox` (container `/data/outbox`, host
+`${NOTE_PATH}/data/outbox`). `outbox/failed/` holds anything
 that couldn't be delivered. Both are created on startup if missing.
 
 **File naming** (the producer side, `outbox.Write` is the reference
@@ -287,15 +387,14 @@ the same thing).
      never resend it, even if step 3 below fails or is slow).
   3. Generate commentary: `brain.Ask(ctx, prompt, system, ai.TierDeep,
      brain.ModeBackground)` where `system = persona.BuildSystemPrompt("")`
-     and `prompt = nimo.yml's briefing.prompt + "\n\nSchedule:\n\n" + agenda`.
+     and `prompt = config/nimo.yml's briefing.prompt + "\n\nSchedule:\n\n" + agenda`.
   4. Strip `<think>…</think>`; if the result is non-empty, send it as a
      follow-up. A failed/empty AI call is logged and otherwise ignored —
      the agenda already went out.
 
-**Processing**: one goroutine, started from `Bot.Start` next to the
-download workers, stopped by `ctx`. Messages are handled one at a time
+**Processing**: one goroutine, started from `Bot.Start`, stopped by `ctx`. Messages are handled one at a time
 (Ollama only runs one request at a time anyway). Polls every
-`outbox.poll_seconds` (default 5s) — no fsnotify needed. Every message is
+`outbox.poll_seconds` (config/omnimo.yml, default 5s) — no fsnotify needed. Every message is
 wrapped in panic recovery so one bad file can never stop the loop.
 
 - **Success** → delete the file, log `outbox: sent <file> (<kind>,
@@ -327,8 +426,8 @@ every command's replies, not just the outbox.
 
 ## Shared events file (`internal/events/`)
 
-Since the Kronos/Natlas-v2 cutover, `paths.events` (canonically
-`/notes/data/event.md`, host `${NOTE_PATH}/data/event.md` — see `.env.example`) is
+Since the Kronos/Natlas-v2 cutover, `<data>/event.md` (container `/data/event.md`, host
+`${NOTE_PATH}/data/event.md`) is
 **shared** between Omnimo, Kronos and Natlas v2 — all three read and write
 the same file under the same locking convention, so none of them can
 silently clobber another's concurrent write.
@@ -384,29 +483,21 @@ atomically, so a concurrent reader only ever sees a complete file.
 `internal/filelock` is deliberately tiny and dependency-free so the same
 file can be copied as-is into Kronos and Natlas v2.
 
-## Config: two files (`internal/config/config.go`)
+## Config loading (`internal/config/config.go`)
 
-Config is split into `nimo.yml` (the "brain": `ai.*`, `nimo.*`,
-`persona.*`, `memory.*`, `context.*`) and `omnimo.yml` (the "chassis":
-`platform.*`, `paths.*`, `events.*`, `download.*`, `reactions.*`,
-`message_routing`, `help_text`). `config.Load(nimoPath, omnimoPath)` reads
-both YAML files and merges their top-level keys into one flat map, so
-every existing dot-notation `Config.Get`/typed accessor keeps working
-unchanged regardless of which file a key actually lives in (the two files
-own disjoint top-level sections in practice, so overlap is a non-issue).
+Two YAML files in `config/`: `nimo.yml` (brain: `ai.*`, `nimo.*`, `context.*`,
+`briefing.*`) and `omnimo.yml` (chassis: `platform.*`, `events.*`, `trove.*`,
+`outbox.*`, `reactions.*`, `message_routing`). `config.Load` merges their
+top-level keys into one map read through dot-notation typed accessors.
+Environment values (table above) are read by accessors in the same package —
+nothing else calls `os.Getenv`. YAML holds **no** paths, secrets or names.
 
-Path resolution (`config.ResolveConfigPaths`, called from `cmd/omnimo/main.go`):
-
-1. `OMNIMO_CONFIG` set, `NIMO_CONFIG` unset — **back-compat**: that one
-   file is loaded for both halves (the pre-split `config.yml` behavior).
-2. Either/both of `NIMO_CONFIG`/`OMNIMO_CONFIG` set — used verbatim as the
-   two separate paths; an unset one defaults as below.
-3. Neither set — `/app/nimo.yml` and `/app/omnimo.yml`.
-
-`docker-compose.yml` mounts both files and sets both env vars explicitly
-(case 2, even though those happen to be the same as the defaults — kept
-explicit for clarity). `config.yml.example` itself is now just a
-deprecation pointer to `nimo.yml.example` / `omnimo.yml.example`.
+`ResolveConfigPaths`: `NIMO_CONFIG` / `OMNIMO_CONFIG` if set (compose sets
+`/app/config/nimo.yml` and `/app/config/omnimo.yml`); only `OMNIMO_CONFIG` set
+loads that one file for both; neither set → `/app/nimo.yml`, `/app/omnimo.yml`.
+A missing file logs and falls back to defaults. `Validate()` warns about no
+allowed users, a missing online key when online AI is enabled, and a missing
+Trove token.
 
 ## Telegram-specific gotchas
 
@@ -430,26 +521,17 @@ logged with its stack trace (`runtime/debug.Stack()`), and answered with a
 generic "something went wrong" message on the triggering chat instead of
 taking the whole `omnimo` process down.
 
-## Known build note
+## Build & repo hygiene
 
-`gopkg.in/yaml.v3` and its test-only dependency `gopkg.in/check.v1` are
-pulled via `replace` directives in `go.mod` pointing at their GitHub
-mirrors (`go-yaml/yaml/v3`, `go-check/check`) — this was needed because the
-environment this was built in couldn't reach `gopkg.in` directly. Harmless
-anywhere else; remove the `replace` lines if you'd rather pull the
-canonical module path on a network that can reach `gopkg.in`.
-
-## Data files (paths from `omnimo.yml` → `paths.*` / `download.dir`, mounted via docker-compose)
-
-| File | Written by |
-|---|---|
-| `paths.events` | `internal/events` — **shared with Kronos and Natlas v2**, see "Shared events file" |
-| `paths.pending` | `internal/events` (confirm/cancel staging) |
-| `paths.note_file` | `/note` handler (append mode) |
-| `paths.notes_dir` | `/note --new` / `-n` (one file per note) |
-| `memory.ltm_file` | `internal/persona` (long-term facts, JSONL) |
-| `download.jobs_file` | `internal/download` |
-| `outbox.dir` | Kronos / `omnimo notify` write here; `internal/outbox` reads+deletes/moves, see "Outbox contract" |
+- `go build ./cmd/omnimo`, `go vet ./...`, `go test -race ./...` — all must pass.
+- `Dockerfile`: two stages, static binary, nothing installed in the runtime image.
+- `gopkg.in/yaml.v3` and `gopkg.in/check.v1` use `replace` directives to GitHub
+  mirrors in `go.mod` (built where `gopkg.in` was unreachable). Harmless; remove
+  them where `gopkg.in` is reachable.
+- `.gitignore` excludes `.env*` (except `.env.example`), runtime data, builds,
+  logs, patches and zips. `.dockerignore` keeps `.env` out of the image build.
+- Release: bump `internal/version/version.go`, add a `CHANGELOG.md` entry,
+  update this file (and regenerate the function index).
 
 ## Commands → handler map
 
@@ -479,3 +561,46 @@ download - Queue a download (also /d)
 stats - Host health report
 help - Show help
 ```
+
+## Function index (generated — `./scripts/gen-index.sh`)
+
+Top-level types and functions per file (methods as `Type.Method`). Each file's
+purpose is in the package map and sections above; tests sit next to code as
+`*_test.go`.
+
+- `cmd/omnimo/health.go`: cmdHealth checkOutbox checkEvents checkOllama checkTrove
+- `cmd/omnimo/main.go`: main usage cmdServe ensureModelsInBackground notifyFirstAllowedUser cmdAsk preview stripThinkingCLI cmdNotify
+- `cmd/omnimo/models.go`: cmdModels configuredModels pullModel modelsList orNone
+- `cmd/omnimo/persona.go`: cmdPersona
+- `internal/ai/provider.go`: Tier Mode Provider StreamingProvider unavailableError unavailableError.Error NewUnavailableError
+- `internal/ai/providers/deepseek/deepseek.go`: Client New Client.Name chatMessage Client.Ask Client.doRequest BalanceInfo Balance Client.GetBalance
+- `internal/ai/providers/ollama/ensure.go`: EnsureResult EnsureModels estimateSizeGB formatGB
+- `internal/ai/providers/ollama/ollama.go`: Client New Client.Name Client.modelFor Client.Ask Client.AskStream chatMessage chatRequest chatStreamChunk Client.chat ModelInfo Client.ListModels PullProgress Client.Pull Client.Delete
+- `internal/bot/bot.go`: Bot New Bot.Start Bot.recoverUpdate Bot.recoverCallback Bot.isAllowed Bot.deny Bot.handleCallback
+- `internal/bot/done.go`: Bot.handleDone
+- `internal/bot/download.go`: Bot.handleDownload splitDownloadFlags duplicateLine Bot.listDownloads Bot.renderOpenList Bot.listHistory Bot.handleDownloadCallback statusLine jobTitle truncateRunes formatBytes formatSpeed formatETA jobButtons
+- `internal/bot/event.go`: Bot.parseEditIntent Bot.handleEvent Bot.closeEvent eventsBusyText Bot.confirmPending Bot.cancelPending
+- `internal/bot/helpers.go`: stripThinking extractJSON parseFactJSON asString
+- `internal/bot/nimo.go`: Bot.handleNimo Bot.checkCooldown Bot.handleNimoOffline Bot.extractAndStoreFact Bot.handleNimoEdit
+- `internal/bot/note.go`: Bot.handleNote Bot.appendNote Bot.saveNewNote Bot.ackNote
+- `internal/bot/plaintext.go`: Bot.handlePlainText Bot.handleUnknown
+- `internal/bot/router.go`: Bot.matchedSections Bot.gatherContext
+- `internal/bot/start.go`: Bot.handleStart Bot.handleHelp
+- `internal/bot/stats.go`: Bot.handleStats Bot.deepseekUsageLine
+- `internal/brain/brain.go`: Brain New Brain.onlineProvider Brain.Ask Brain.askOnline Brain.AskStream Mode
+- `internal/config/config.go`: Config Load ResolveConfigPaths Config.Reload loadInto Config.Get Config.getString Config.getBool Config.getInt Config.getFloat Config.getStringSlice envString splitList Config.TelegramBotToken Config.OnlineAPIKey Config.AllowedUsers Config.Validate Config.PlatformActive Config.OllamaHost Config.ModelFast Config.ModelDeep Config.InteractiveTimeoutSeconds Config.BackgroundTimeoutSeconds Config.OllamaEditIntervalSeconds Config.OllamaAutoPull Config.OllamaMemLimitGB Config.OnlineEnabled Config.OnlineAutoFallback Config.OnlineProvider Config.OnlineBaseURL Config.OnlineTemperature Config.OnlineModelFast Config.OnlineModelDeep Config.BackendEmoji Config.NimoCooldownSeconds Config.NimoOfflineCooldownSeconds Config.UserName Config.PersonaNicknames Config.DataDir Config.dataPath Config.EventsFile Config.PendingFile Config.NoteFile Config.NotesDir Config.LTMFile Config.OutboxDir Config.PersonaDir Config.NimoPersonaFile Config.OmnimoVoiceFile Config.ContextFiles Config.ContextKeywords Config.ContextMaxChars Config.EventDefault Config.PendingTTLSeconds Config.TroveURL Config.TroveTimeoutSeconds Config.TroveToken Config.ReactionNimoAck Config.ReactionNote Config.ReactionDownloadAck Config.ReactionEvent Config.ReactionOfflineAck Config.ReactionStatsAck RoutingRule Config.MessageRouting Config.OutboxPollSeconds Config.OutboxMaxAgeHours Config.NotifyChatID Config.BriefingPrompt
+- `internal/events/events.go`: sanitizeID cleanStatus normalizeFrequency normalizePriority Event Data Store NewStore fileFormat BusyError BusyError.Error Store.busyError Store.withLock Store.Load Store.LoadOrEmpty Store.write Store.ListActiveText Store.Append Store.Close Store.Delete Store.Edit Store.FormatPreview PendingIntent Store.LoadPending Store.SavePending Store.SetPending Store.PopPending
+- `internal/filelock/filelock.go`: Lock
+- `internal/outbox/outbox.go`: Message Write Sender Processor New Processor.Start Processor.loop Processor.ProcessOnce Processor.processOnce Processor.processFileSafe Processor.processFile Processor.sendBriefingCommentary Processor.send Processor.moveToFailed Processor.recentlyFailed Processor.markFailed Processor.clearFailure stripThinking
+- `internal/persona/files.go`: Default Path Seed Reset render
+- `internal/persona/persona.go`: Persona New Persona.Load timeOfDay Persona.randomNickname Streak Persona.computeStreak isOverdue stripTime Persona.MoodLabel Fact Persona.AppendFact Persona.LoadFacts Persona.BuildSystemPrompt
+- `internal/persona/voice.go`: Voice NewVoice Voice.Text sections
+- `internal/platform/adapter.go`: Button Keyboard Message Callback Update CommandHandlers Adapter ErrNotImplemented ErrNotImplemented.Error
+- `internal/platform/adapters/discord/discord.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
+- `internal/platform/adapters/line/line.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
+- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage Adapter.AnswerCallback Adapter.SetReaction
+- `internal/platform/registry.go`: Factory
+- `internal/stats/stats.go`: Report Collect readMemInfo readLoadAvg readUptime readTemp diskUsage Report.Format formatDuration
+- `internal/trove/trove.go`: Job AddRequest AddResult APIError APIError.Error IsUnauthorized IsConflict IsNotFound hasStatus Client New Client.String Client.BaseURL Client.Add Client.List Client.Action Client.Delete Client.Health Client.do
+- `internal/version/version.go`: —
+

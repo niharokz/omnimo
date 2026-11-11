@@ -8,11 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -29,6 +26,7 @@ import (
 	"gitlab.com/niharokz/omnimo/internal/platform/adapters/discord"
 	"gitlab.com/niharokz/omnimo/internal/platform/adapters/line"
 	"gitlab.com/niharokz/omnimo/internal/platform/adapters/telegram"
+	"gitlab.com/niharokz/omnimo/internal/version"
 )
 
 func main() {
@@ -48,8 +46,10 @@ func main() {
 		cmdModels(os.Args[2:])
 	case "health":
 		cmdHealth(os.Args[2:])
-	case "version":
-		fmt.Println("omnimo (dev)")
+	case "persona":
+		cmdPersona(os.Args[2:])
+	case "version", "--version", "-v":
+		fmt.Println("omnimo " + version.Version)
 	default:
 		usage()
 		os.Exit(1)
@@ -66,17 +66,19 @@ Usage:
                                     write a message into the outbox folder for
                                     Omnimo to deliver (replaces the old tel.sh);
                                     reads text from stdin if no argument given
-  omnimo models list               list installed Ollama models
+  omnimo models list               installed Ollama models, which are fast/deep, what is missing
   omnimo models pull <name>        pull a model
   omnimo models rm <name>          remove a model
-  omnimo models update <name>      re-pull a model (picks up upstream changes)
-  omnimo health                    PASS/FAIL check: Ollama/disk/outbox/events; non-zero exit on failure
+  omnimo models update [name]      re-pull a model (no name: every configured model)
+  omnimo persona show [nimo|omnimo]  print the persona file as it is used right now
+  omnimo persona path              where the persona files live (edit them there; live, no restart)
+  omnimo persona reset <nimo|omnimo> restore a persona file to the shipped default (keeps a .bak)
+  omnimo health                    PASS/FAIL check: Ollama/Trove/outbox/events; non-zero exit on failure
+  omnimo version                   print the version
 
-Config: two files, nimo.yml (AI/persona/memory/context) and omnimo.yml
-(platform/paths/events/download/reactions/stats/routing), resolved as:
-  - NIMO_CONFIG and/or OMNIMO_CONFIG set: used verbatim (unset one defaults)
-  - only OMNIMO_CONFIG set: back-compat, that one file is loaded for both
-  - neither set: /app/nimo.yml and /app/omnimo.yml`)
+Settings come from .env (secrets, user name, model names, data dir) plus two
+YAML files of behaviour: NIMO_CONFIG (default /app/nimo.yml) and
+OMNIMO_CONFIG (default /app/omnimo.yml). See .env.example and ARCHITECTURE.md.`)
 }
 
 // ── serve ──────────────────────────────────────────────────────────────
@@ -87,6 +89,14 @@ func cmdServe(args []string) {
 		log.Fatalf("omnimo: loading config: %v", err)
 	}
 	cfg.Validate()
+
+	if created, err := persona.Seed(cfg); err != nil {
+		log.Printf("omnimo: seeding persona files: %v", err)
+	} else {
+		for _, p := range created {
+			log.Printf("omnimo: created default persona file %s — edit it to change my personality", p)
+		}
+	}
 
 	ollamaClient := ollama.New(cfg)
 	br := brain.New(cfg, ollamaClient)
@@ -115,7 +125,7 @@ func cmdServe(args []string) {
 	}
 
 	b := bot.New(cfg, br, adapter)
-	log.Printf("omnimo: starting on platform %q", adapter.Name())
+	log.Printf("omnimo %s: starting on platform %q", version.Version, adapter.Name())
 	if err := b.Start(ctx); err != nil {
 		log.Fatalf("omnimo: %v", err)
 	}
@@ -279,232 +289,4 @@ func cmdNotify(args []string) {
 		fmt.Fprintf(os.Stderr, "omnimo notify: %v\n", err)
 		os.Exit(1)
 	}
-}
-
-// ── models ─────────────────────────────────────────────────────────────
-
-func cmdModels(args []string) {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: omnimo models <list|pull|rm|update> [name]")
-		os.Exit(1)
-	}
-
-	cfg, err := config.Load(config.ResolveConfigPaths())
-	if err != nil {
-		log.Fatalf("omnimo: loading config: %v", err)
-	}
-	client := ollama.New(cfg)
-	ctx := context.Background()
-
-	switch args[0] {
-	case "list":
-		models, err := client.ListModels(ctx)
-		if err != nil {
-			log.Fatalf("omnimo: %v", err)
-		}
-		if len(models) == 0 {
-			fmt.Println("No models installed.")
-			return
-		}
-		for _, m := range models {
-			fmt.Printf("%-40s %8.2f GB   %s\n", m.Name, float64(m.Size)/(1024*1024*1024), m.ModifiedAt.Format("2006-01-02 15:04"))
-		}
-
-	case "pull", "update":
-		if len(args) < 2 {
-			log.Fatalf("Usage: omnimo models %s <name>", args[0])
-		}
-		name := args[1]
-		fmt.Printf("Pulling %s...\n", name)
-		err := client.Pull(ctx, name, func(p ollama.PullProgress) {
-			if p.Total > 0 {
-				fmt.Printf("\r\033[K%s: %s (%.1f%%)", name, p.Status, 100*float64(p.Completed)/float64(p.Total))
-			} else {
-				fmt.Printf("\r\033[K%s: %s", name, p.Status)
-			}
-		})
-		fmt.Println()
-		if err != nil {
-			log.Fatalf("omnimo: pull failed: %v", err)
-		}
-		fmt.Println("Done.")
-
-	case "rm":
-		if len(args) < 2 {
-			log.Fatalf("Usage: omnimo models rm <name>")
-		}
-		if err := client.Delete(ctx, args[1]); err != nil {
-			log.Fatalf("omnimo: %v", err)
-		}
-		fmt.Println("Removed.")
-
-	default:
-		fmt.Fprintln(os.Stderr, "Usage: omnimo models <list|pull|rm|update> [name]")
-		os.Exit(1)
-	}
-}
-
-// ── health ─────────────────────────────────────────────────────────────
-//
-// Dependency-light on purpose — it's meant to be polled by the user's own
-// dashboard/monitoring script, so it avoids pulling in anything beyond
-// net/http and syscall. Checks Ollama reachability and disk free space on
-// the download destination; prints a short PASS/FAIL report and exits
-// non-zero if anything fails.
-
-func cmdHealth(args []string) {
-	cfg, err := config.Load(config.ResolveConfigPaths())
-	if err != nil {
-		log.Fatalf("omnimo: loading config: %v", err)
-	}
-
-	ok := true
-
-	// Print the resolved paths first — the most common "it's not working"
-	// report turns out to be a stale omnimo.yml/docker-compose.yml pointing
-	// at a path that isn't actually mounted (or isn't where the data really
-	// lives), not a code bug. Seeing these up front makes that obvious.
-	fmt.Println("paths:")
-	fmt.Printf("  events:      %s\n", cfg.EventsFile())
-	fmt.Printf("  persona:     %s\n", cfg.PersonaFile())
-	fmt.Printf("  note_file:   %s\n", cfg.NoteFile())
-	fmt.Printf("  notes_dir:   %s\n", cfg.NotesDir())
-	fmt.Printf("  outbox.dir:  %s\n", cfg.OutboxDir())
-	fmt.Printf("  download.dir: %s\n", cfg.DownloadDir())
-	if _, err := os.Stat(cfg.EventsFile()); err != nil {
-		fmt.Printf("  (note: %s does not exist at that path — check the mount and paths.events in omnimo.yml)\n", cfg.EventsFile())
-	}
-	fmt.Println()
-
-	if err := checkOllama(cfg.OllamaHost()); err != nil {
-		fmt.Printf("FAIL  ollama: %v\n", err)
-		ok = false
-	} else {
-		fmt.Println("PASS  ollama: reachable")
-	}
-
-	if freeGB, totalGB, err := checkDiskSpace(cfg.DownloadDir()); err != nil {
-		fmt.Printf("FAIL  disk (%s): %v\n", cfg.DownloadDir(), err)
-		ok = false
-	} else {
-		fmt.Printf("PASS  disk (%s): %.1f / %.1f GB free\n", cfg.DownloadDir(), freeGB, totalGB)
-	}
-
-	if outboxOK, msg := checkOutbox(cfg); !outboxOK {
-		fmt.Printf("FAIL  outbox: %s\n", msg)
-		ok = false
-	} else {
-		fmt.Printf("PASS  outbox: %s\n", msg)
-	}
-
-	if eventsOK, msg := checkEvents(cfg); !eventsOK {
-		fmt.Printf("FAIL  events: %s\n", msg)
-		ok = false
-	} else {
-		fmt.Printf("PASS  events: %s\n", msg)
-	}
-
-	if !ok {
-		os.Exit(1)
-	}
-}
-
-// checkOutbox fails if any *.json in outbox.dir is older than 1 hour (a
-// stuck delivery — the poll loop should have picked it up long since) or
-// if outbox.dir/failed has anything newer than 24h (a recent delivery
-// failure worth looking at).
-func checkOutbox(cfg *config.Config) (ok bool, msg string) {
-	dir := cfg.OutboxDir()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return true, "not created yet"
-		}
-		return false, err.Error()
-	}
-
-	now := time.Now()
-	var stuck []string
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if now.Sub(info.ModTime()) > time.Hour {
-			stuck = append(stuck, e.Name())
-		}
-	}
-	sort.Strings(stuck)
-
-	var recentFailed int
-	if failedEntries, err := os.ReadDir(filepath.Join(dir, "failed")); err == nil {
-		for _, e := range failedEntries {
-			if e.IsDir() {
-				continue
-			}
-			info, err := e.Info()
-			if err != nil {
-				continue
-			}
-			if now.Sub(info.ModTime()) < 24*time.Hour {
-				recentFailed++
-			}
-		}
-	}
-
-	if len(stuck) == 0 && recentFailed == 0 {
-		return true, "no stuck or recently failed deliveries"
-	}
-	var parts []string
-	if len(stuck) > 0 {
-		parts = append(parts, fmt.Sprintf("%d stuck >1h (oldest: %s)", len(stuck), stuck[0]))
-	}
-	if recentFailed > 0 {
-		parts = append(parts, fmt.Sprintf("%d failed in the last 24h", recentFailed))
-	}
-	return false, strings.Join(parts, "; ")
-}
-
-// checkEvents fails only if paths.events exists but doesn't parse — a
-// missing file is fine (first run / nothing written yet).
-func checkEvents(cfg *config.Config) (ok bool, msg string) {
-	path := cfg.EventsFile()
-	if _, err := os.Stat(path); err != nil {
-		if os.IsNotExist(err) {
-			return true, "not created yet"
-		}
-		return false, err.Error()
-	}
-	if _, err := events.NewStore(cfg).Load(); err != nil {
-		return false, err.Error()
-	}
-	return true, "parses OK"
-}
-
-func checkOllama(host string) error {
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(strings.TrimRight(host, "/") + "/api/tags")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	return nil
-}
-
-func checkDiskSpace(path string) (freeGB, totalGB float64, err error) {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
-		return 0, 0, err
-	}
-	const gb = 1024 * 1024 * 1024
-	blockSize := float64(stat.Bsize)
-	totalGB = float64(stat.Blocks) * blockSize / gb
-	freeGB = float64(stat.Bfree) * blockSize / gb
-	return freeGB, totalGB, nil
 }

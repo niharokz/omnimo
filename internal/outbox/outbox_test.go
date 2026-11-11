@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -44,20 +43,27 @@ func (f *fakeSender) sentTexts() []string {
 	return append([]string{}, f.sent...)
 }
 
-// testConfig builds a *config.Config pointing outbox.dir at dir, with
-// NOTIFY_CHAT_ID set so Processor.ProcessOnce actually runs.
+// testConfig builds a *config.Config whose outbox dir is dir (the layout is
+// fixed at <data>/outbox, so a symlink points it at the test's temp dir),
+// with NOTIFY_CHAT_ID set so Processor.ProcessOnce actually runs.
 func testConfig(t *testing.T, dir string) *config.Config {
 	t.Helper()
-	yml := fmt.Sprintf("outbox:\n  dir: %q\n  poll_seconds: 1\n  max_age_hours: 24\n", dir)
-	cfgPath := filepath.Join(t.TempDir(), "omnimo.yml")
-	if err := os.WriteFile(cfgPath, []byte(yml), 0o644); err != nil {
+	cfg := configForOutbox(t, dir)
+	t.Setenv("NOTIFY_CHAT_ID", "12345")
+	return cfg
+}
+
+func configForOutbox(t *testing.T, dir string) *config.Config {
+	t.Helper()
+	data := t.TempDir()
+	if err := os.Symlink(dir, filepath.Join(data, "outbox")); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Load(cfgPath, cfgPath)
+	t.Setenv("OMNIMO_DATA_DIR", data)
+	cfg, err := config.Load(filepath.Join(t.TempDir(), "nimo.yml"), filepath.Join(t.TempDir(), "omnimo.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NOTIFY_CHAT_ID", "12345")
 	return cfg
 }
 
@@ -261,15 +267,7 @@ func TestNoNotifyChatIDIsNoOp(t *testing.T) {
 	dir := t.TempDir()
 	writeRaw(t, dir, "1-notice.json", Message{Version: 1, Kind: "notice", Source: "kronos", Text: "hi", Created: time.Now().Format(time.RFC3339)})
 
-	yml := fmt.Sprintf("outbox:\n  dir: %q\n", dir)
-	cfgPath := filepath.Join(t.TempDir(), "omnimo.yml")
-	if err := os.WriteFile(cfgPath, []byte(yml), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load(cfgPath, cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := configForOutbox(t, dir)
 	t.Setenv("NOTIFY_CHAT_ID", "")
 
 	sender := &fakeSender{}

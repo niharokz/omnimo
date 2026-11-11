@@ -4,7 +4,7 @@
 //
 // Since the Kronos/Natlas-v2 cutover, this file is **shared**: Kronos (the
 // Go rewrite of Taskmaster) and Natlas v2 read and write the same path
-// (`paths.events`, canonically `/notes/data/event.md`), each under the same
+// (`<data>/event.md`), each under the same
 // `<events file>.lock` flock convention (internal/filelock) so none of the
 // three ever overwrite each other's concurrent write.
 //
