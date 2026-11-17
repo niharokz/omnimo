@@ -8,7 +8,7 @@
 platform:
   active: telegram          # exactly one: telegram | discord | line (discord/line are stubs)
   telegram:
-    allowed_users: []       # usually left empty: set ALLOWED_USERS in .env instead (both are merged)
+    allowed_users: []       # numeric user ids only; usually left empty: set ALLOWED_USERS in .env (both are merged)
 
 events:                     # defaults for new events; the file itself is shared with Kronos
   defaults:
@@ -34,7 +34,6 @@ reactions:                  # emoji reactions instead of text replies
   event:
     success: "🎯"
     failure: "🚫"
-  offline_ack: "🙈"
   stats_ack: "📊"
 
 message_routing:            # plain (non-command) messages: first matching rule wins

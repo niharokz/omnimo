@@ -27,9 +27,12 @@ func (b *Bot) handleDone(ctx context.Context, u platform.Update) {
 	}
 	const maxButtons = 15
 	var rows [][]platform.Button
-	for i, e := range active {
-		if i >= maxButtons {
+	for _, e := range active {
+		if len(rows) >= maxButtons {
 			break
+		}
+		if e.ID == "" {
+			continue // can't be addressed by a button; close it by title
 		}
 		rows = append(rows, []platform.Button{{Label: e.Title, CallbackData: "done:" + e.ID}})
 	}

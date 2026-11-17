@@ -7,7 +7,7 @@
 // Environment variables read here (full list with comments: .env.example):
 //
 //	Secrets:   TELEGRAM_BOT_TOKEN, NIMO_ONLINE_API_KEY, TROVE_TOKEN_OMNIMO
-//	Identity:  ALLOWED_USERS, NOTIFY_CHAT_ID, OMNIMO_USER_NAME, OMNIMO_USER_NICKNAMES
+//	Identity:  ALLOWED_USERS (numeric ids only), NOTIFY_CHAT_ID, OMNIMO_USER_NAME, OMNIMO_USER_NICKNAMES
 //	Models:    OLLAMA_MODEL_FAST, OLLAMA_MODEL_DEEP, OLLAMA_MEM_LIMIT_GB (override YAML)
 //	Layout:    OMNIMO_DATA_DIR (container-internal data dir, default /data),
 //	           NIMO_CONFIG, OMNIMO_CONFIG (config file locations)
@@ -194,19 +194,10 @@ func (c *Config) getFloat(key string, def float64) float64 {
 	return def
 }
 
-func (c *Config) getStringSlice(key string) []string {
-	v := c.Get(key, nil)
-	list, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(list))
-	for _, item := range list {
-		if s, ok := item.(string); ok {
-			out = append(out, s)
-		}
-	}
-	return out
+// getAnySlice returns a YAML list as-is (items may be strings or numbers).
+func (c *Config) getAnySlice(key string) []any {
+	list, _ := c.Get(key, nil).([]any)
+	return list
 }
 
 // envString returns the trimmed environment variable, or def when unset/blank.
@@ -233,17 +224,48 @@ func splitList(v string) []string {
 func (c *Config) TelegramBotToken() string { return os.Getenv("TELEGRAM_BOT_TOKEN") }
 func (c *Config) OnlineAPIKey() string     { return os.Getenv("NIMO_ONLINE_API_KEY") }
 
-// AllowedUsers merges config.yml's platform.telegram.allowed_users with the
-// ALLOWED_USERS env var (comma-separated usernames and/or numeric chat IDs).
+// allowedEntries is every raw entry from omnimo.yml's
+// platform.telegram.allowed_users plus the ALLOWED_USERS env var.
+func (c *Config) allowedEntries() []string {
+	var out []string
+	for _, v := range c.getAnySlice("platform.telegram.allowed_users") {
+		out = append(out, strings.TrimSpace(fmt.Sprint(v)))
+	}
+	return append(out, splitList(os.Getenv("ALLOWED_USERS"))...)
+}
+
+// isNumericID reports whether s is a plain positive Telegram user id.
+func isNumericID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// AllowedUsers is the set of numeric Telegram user ids allowed to use the
+// bot. Usernames are ignored on purpose: a @handle can be changed and then
+// claimed by someone else, a numeric id cannot.
 func (c *Config) AllowedUsers() map[string]bool {
 	out := map[string]bool{}
-	for _, u := range c.getStringSlice("platform.telegram.allowed_users") {
-		out[u] = true
-	}
-	for _, u := range strings.Split(os.Getenv("ALLOWED_USERS"), ",") {
-		u = strings.TrimSpace(u)
-		if u != "" {
+	for _, u := range c.allowedEntries() {
+		if isNumericID(u) {
 			out[u] = true
+		}
+	}
+	return out
+}
+
+// IgnoredAllowedEntries lists configured entries that are not numeric ids.
+func (c *Config) IgnoredAllowedEntries() []string {
+	var out []string
+	for _, u := range c.allowedEntries() {
+		if u != "" && !isNumericID(u) {
+			out = append(out, u)
 		}
 	}
 	return out
@@ -251,6 +273,10 @@ func (c *Config) AllowedUsers() map[string]bool {
 
 // Validate fails loud (but not fatal) on obviously broken config. Call once at startup.
 func (c *Config) Validate() {
+	for _, u := range c.IgnoredAllowedEntries() {
+		log.Printf("config: WARNING — allowed user %q ignored: only numeric Telegram user ids are accepted "+
+			"(send the bot any message and read the id from the log)", u)
+	}
 	if len(c.AllowedUsers()) == 0 {
 		log.Printf("config: WARNING — no allowed users configured; the bot will reject every user")
 	}
@@ -306,11 +332,13 @@ func (c *Config) OllamaMemLimitGB() float64 {
 
 // ── AI: Online provider (nimo.yml: ai.online.* / ai.backend_emoji.*) ────────
 
-func (c *Config) OnlineEnabled() bool      { return c.getBool("ai.online.enabled", false) }
-func (c *Config) OnlineAutoFallback() bool { return c.getBool("ai.online.auto_fallback", true) }
+func (c *Config) OnlineEnabled() bool { return c.getBool("ai.online.enabled", false) }
+
+// OnlineAutoFallback is opt-in: nothing leaves the machine unless asked to.
+func (c *Config) OnlineAutoFallback() bool { return c.getBool("ai.online.auto_fallback", false) }
 func (c *Config) OnlineProvider() string   { return c.getString("ai.online.provider", "deepseek") }
 func (c *Config) OnlineBaseURL() string {
-	return c.getString("ai.online.base_url", "https://api.deepseek.com/v1")
+	return strings.TrimRight(c.getString("ai.online.base_url", "https://api.deepseek.com/v1"), "/")
 }
 func (c *Config) OnlineTemperature() float64 { return c.getFloat("ai.online.temperature", 0.0) }
 func (c *Config) OnlineModelFast() string    { return c.getString("ai.online.models.fast", "") }
@@ -449,8 +477,7 @@ func (c *Config) ReactionEvent(kind string) string {
 	return c.getString("reactions.event."+kind, defaults[kind])
 }
 
-func (c *Config) ReactionOfflineAck() string { return c.getString("reactions.offline_ack", "🙈") }
-func (c *Config) ReactionStatsAck() string   { return c.getString("reactions.stats_ack", "📊") }
+func (c *Config) ReactionStatsAck() string { return c.getString("reactions.stats_ack", "📊") }
 
 // ── Message routing (omnimo.yml: message_routing) ───────────────────────────
 

@@ -41,6 +41,7 @@ package events
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -48,6 +49,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -66,6 +68,20 @@ var (
 // why title/tags/note no longer are.
 func sanitizeID(s string) string {
 	return idSlugRe.ReplaceAllString(strings.ToLower(s), "")
+}
+
+var slugSepRe = regexp.MustCompile(`[^a-z0-9]+`)
+
+// SlugID returns a usable event id: the sanitized id, else a slug of the
+// title, else a timestamped fallback (e.g. for a non-Latin title). Never "".
+func SlugID(id, title string) string {
+	if s := strings.Trim(sanitizeID(strings.TrimSpace(id)), "-"); s != "" {
+		return s
+	}
+	if s := strings.Trim(slugSepRe.ReplaceAllString(strings.ToLower(title), "-"), "-"); s != "" {
+		return s
+	}
+	return "event-" + time.Now().Format("20060102-150405")
 }
 
 func cleanStatus(status, fallback string) string {
@@ -116,7 +132,8 @@ type Data struct {
 }
 
 type Store struct {
-	cfg *config.Config
+	cfg       *config.Config
+	pendingMu sync.Mutex // guards pending.json (handlers run in parallel)
 }
 
 func NewStore(cfg *config.Config) *Store { return &Store{cfg: cfg} }
@@ -150,7 +167,10 @@ func (s *Store) busyError() error {
 func (s *Store) withLock(fn func() error) error {
 	unlock, err := filelock.Lock(s.cfg.EventsFile()+".lock", lockTimeout)
 	if err != nil {
-		return s.busyError()
+		if errors.Is(err, filelock.ErrTimeout) {
+			return s.busyError()
+		}
+		return fmt.Errorf("%s lock has a problem: %w", filepath.Base(s.cfg.EventsFile()), err)
 	}
 	defer unlock()
 	return fn()
@@ -304,16 +324,54 @@ func (s *Store) Append(e Event) error {
 		if err != nil {
 			return err
 		}
+		// Every event gets a non-empty id that no other event has.
+		taken := map[string]bool{}
+		for _, x := range append(append([]Event{}, data.Active...), data.Closed...) {
+			taken[x.ID] = true
+		}
+		base := SlugID(e.ID, e.Title)
+		e.ID = base
+		for n := 2; taken[e.ID]; n++ {
+			e.ID = fmt.Sprintf("%s-%d", base, n)
+		}
 		data.Active = append(data.Active, e)
 		return s.write(data)
 	})
 }
 
+// HasActive reports whether an active event has exactly this id.
+func (s *Store) HasActive(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, e := range s.LoadOrEmpty().Active {
+		if e.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // Close moves an event from active to closed by exact id, or a
 // case-insensitive substring match against id/title. closedID == "" with a
 // nil error means "not found" (not a failure); a non-nil error means the
-// load or write itself failed and nothing was changed.
+// load or write itself failed and nothing was changed. An empty query
+// never matches.
 func (s *Store) Close(idOrTitle string) (closedID string, err error) {
+	return s.closeMatch(idOrTitle, true)
+}
+
+// CloseExact closes only the event whose id is exactly id — used for
+// button taps and AI-staged deletes, where a loose match could hit the
+// wrong event.
+func (s *Store) CloseExact(id string) (closedID string, err error) {
+	return s.closeMatch(id, false)
+}
+
+func (s *Store) closeMatch(idOrTitle string, fuzzy bool) (closedID string, err error) {
+	if strings.TrimSpace(idOrTitle) == "" {
+		return "", nil
+	}
 	err = s.withLock(func() error {
 		data, loadErr := s.Load()
 		if loadErr != nil {
@@ -326,7 +384,7 @@ func (s *Store) Close(idOrTitle string) (closedID string, err error) {
 				break
 			}
 		}
-		if idx == -1 {
+		if idx == -1 && fuzzy {
 			needle := strings.ToLower(strings.TrimSpace(idOrTitle))
 			for i, e := range data.Active {
 				if strings.Contains(strings.ToLower(e.ID), needle) || strings.Contains(strings.ToLower(e.Title), needle) {
@@ -352,23 +410,15 @@ func (s *Store) Close(idOrTitle string) (closedID string, err error) {
 	return closedID, err
 }
 
-// Delete is an alias for Close — in this schema "delete" means "move to
-// closed", matching the Python version (there's no hard-delete). ok is
-// true when something was actually closed.
-func (s *Store) Delete(id string) (ok bool, err error) {
-	closedID, err := s.Close(id)
-	if err != nil {
-		return false, err
-	}
-	return closedID != "", nil
-}
+// In this schema "delete" means "move to closed" (there is no hard
+// delete), so deletes go through Close / CloseExact.
 
 func (s *Store) Edit(id, field, value string) error {
 	if field == "status" && !validStatus[value] {
 		return fmt.Errorf("events: invalid status %q", value)
 	}
-	if field == "id" {
-		value = sanitizeID(value)
+	if id == "" {
+		return fmt.Errorf("events: no event id given")
 	}
 	return s.withLock(func() error {
 		data, err := s.Load()
@@ -439,6 +489,7 @@ type PendingIntent struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// LoadPending reads pending.json; callers hold pendingMu.
 func (s *Store) LoadPending() map[string]PendingIntent {
 	raw, err := os.ReadFile(s.cfg.PendingFile())
 	if err != nil {
@@ -464,6 +515,8 @@ func (s *Store) SavePending(pending map[string]PendingIntent) error {
 }
 
 func (s *Store) SetPending(userID string, intent PendingIntent) error {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
 	pending := s.LoadPending()
 	intent.CreatedAt = time.Now().Unix()
 	pending[userID] = intent
@@ -471,6 +524,8 @@ func (s *Store) SetPending(userID string, intent PendingIntent) error {
 }
 
 func (s *Store) PopPending(userID string) (PendingIntent, bool) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
 	pending := s.LoadPending()
 	intent, ok := pending[userID]
 	if ok {

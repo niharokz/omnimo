@@ -11,8 +11,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 
@@ -25,16 +28,45 @@ type Adapter struct {
 	http  *http.Client
 }
 
+// Timeouts: long-poll is 30s, so 90s never cuts a healthy getUpdates.
+const (
+	apiTimeout      = 90 * time.Second
+	reactionTimeout = 20 * time.Second
+	maxHandlers     = 8 // updates handled at once
+)
+
 func New(token string) *Adapter {
-	return &Adapter{token: token, http: &http.Client{}}
+	return &Adapter{token: token, http: &http.Client{Timeout: reactionTimeout}}
+}
+
+// redact removes the bot token from any text (Telegram URLs embed it).
+func (a *Adapter) redact(s string) string {
+	if a.token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, a.token, "<token>")
+}
+
+// redactErr returns err with the bot token removed from its message.
+func (a *Adapter) redactErr(prefix string, err error) error {
+	return fmt.Errorf("%s: %s", prefix, a.redact(err.Error()))
+}
+
+// safeLogger is the library's logger with the bot token stripped out.
+type safeLogger struct{ a *Adapter }
+
+func (l safeLogger) Println(v ...interface{}) { log.Print(l.a.redact(fmt.Sprintln(v...))) }
+func (l safeLogger) Printf(format string, v ...interface{}) {
+	log.Print(l.a.redact(fmt.Sprintf(format, v...)))
 }
 
 func (a *Adapter) Name() string { return "telegram" }
 
 func (a *Adapter) Start(ctx context.Context, handlers platform.CommandHandlers) error {
-	bot, err := tgbotapi.NewBotAPI(a.token)
+	_ = tgbotapi.SetLogger(safeLogger{a})
+	bot, err := tgbotapi.NewBotAPIWithClient(a.token, tgbotapi.APIEndpoint, &http.Client{Timeout: apiTimeout})
 	if err != nil {
-		return fmt.Errorf("telegram: connecting: %w", err)
+		return a.redactErr("telegram: connecting", err)
 	}
 	a.bot = bot
 	log.Printf("telegram: connected as @%s", bot.Self.UserName)
@@ -43,13 +75,25 @@ func (a *Adapter) Start(ctx context.Context, handlers platform.CommandHandlers) 
 	u.Timeout = 30
 	updates := bot.GetUpdatesChan(u)
 
+	// Each update runs on its own goroutine (capped), so one slow command
+	// (/nimo --offline) never blocks /note or a button tap.
+	slots := make(chan struct{}, maxHandlers)
 	for {
 		select {
 		case <-ctx.Done():
 			bot.StopReceivingUpdates()
 			return nil
 		case upd := <-updates:
-			a.dispatch(ctx, upd, handlers)
+			slots <- struct{}{}
+			go func() {
+				defer func() {
+					<-slots
+					if r := recover(); r != nil {
+						log.Printf("telegram: panic dispatching update: %v\n%s", r, debug.Stack())
+					}
+				}()
+				a.dispatch(ctx, upd, handlers)
+			}()
 		}
 	}
 }
@@ -57,6 +101,9 @@ func (a *Adapter) Start(ctx context.Context, handlers platform.CommandHandlers) 
 func (a *Adapter) dispatch(ctx context.Context, upd tgbotapi.Update, h platform.CommandHandlers) {
 	if upd.CallbackQuery != nil {
 		cq := upd.CallbackQuery
+		if cq.From == nil {
+			return
+		}
 		chatID := int64(0)
 		messageID := 0
 		if cq.Message != nil {
@@ -76,8 +123,8 @@ func (a *Adapter) dispatch(ctx context.Context, upd tgbotapi.Update, h platform.
 		return
 	}
 
-	if upd.Message == nil {
-		return
+	if upd.Message == nil || upd.Message.From == nil || upd.Message.Chat == nil {
+		return // channel posts etc. have no sender
 	}
 	msg := upd.Message
 	base := platform.Update{
@@ -169,9 +216,14 @@ func splitMessage(text string, max int) []string {
 	}
 	var chunks []string
 	for len(text) > max {
-		window := text[:max]
 		cut := max
-		if idx := strings.LastIndexByte(window, '\n'); idx > 0 {
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut-- // never cut inside a multi-byte character
+		}
+		if cut == 0 {
+			cut = max
+		}
+		if idx := strings.LastIndexByte(text[:cut], '\n'); idx > 0 {
 			cut = idx + 1 // keep the newline with the chunk it ends
 		}
 		chunks = append(chunks, text[:cut])
@@ -200,30 +252,40 @@ func (a *Adapter) SendMessage(chatID, text string, kb *platform.Keyboard) (platf
 		}
 		sent, err := a.bot.Send(msg)
 		if err != nil {
-			return platform.Message{}, fmt.Errorf("telegram: send: %w", err)
+			return platform.Message{}, a.redactErr("telegram: send", err)
 		}
 		last = platform.Message{ChatID: chatID, MessageID: strconv.Itoa(sent.MessageID)}
 	}
 	return last, nil
 }
 
+// EditMessage replaces a message's text. Text over Telegram's limit is
+// split: the first chunk goes into the edited message, the rest follow as
+// new messages (the keyboard rides on the last one).
 func (a *Adapter) EditMessage(chatID, messageID, text string, kb *platform.Keyboard) error {
 	msgID, _ := strconv.Atoi(messageID)
-	edit := tgbotapi.NewEditMessageText(chatIDFrom(chatID), msgID, text)
-	if markup := a.toInlineKeyboard(kb); markup != nil {
+	chunks := splitMessage(text, telegramMaxChunk)
+	edit := tgbotapi.NewEditMessageText(chatIDFrom(chatID), msgID, chunks[0])
+	if markup := a.toInlineKeyboard(kb); markup != nil && len(chunks) == 1 {
 		edit.ReplyMarkup = markup
 	}
 	_, err := a.bot.Send(edit)
-	if err != nil && strings.Contains(err.Error(), "message is not modified") {
-		return nil // harmless race during fast progress edits
+	if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+		return a.redactErr("telegram: edit", err)
 	}
-	return err
+	if len(chunks) > 1 {
+		_, err = a.SendMessage(chatID, strings.Join(chunks[1:], ""), kb)
+		return err
+	}
+	return nil // "not modified" is a harmless race during fast progress edits
 }
 
 func (a *Adapter) AnswerCallback(callbackID, text string) error {
 	cfg := tgbotapi.NewCallback(callbackID, text)
-	_, err := a.bot.Request(cfg)
-	return err
+	if _, err := a.bot.Request(cfg); err != nil {
+		return a.redactErr("telegram: answer callback", err)
+	}
+	return nil
 }
 
 // SetReaction calls Telegram's setMessageReaction directly — the
@@ -245,7 +307,7 @@ func (a *Adapter) SetReaction(chatID, messageID, emoji string) error {
 	url := fmt.Sprintf("https://api.telegram.org/bot%s/setMessageReaction", a.token)
 	resp, err := a.http.Post(url, "application/json", strings.NewReader(string(body)))
 	if err != nil {
-		return fmt.Errorf("telegram: setMessageReaction request: %w", err)
+		return a.redactErr("telegram: setMessageReaction request", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

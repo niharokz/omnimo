@@ -123,9 +123,14 @@ func (b *Bot) recoverCallback(h func(context.Context, platform.Callback)) func(c
 	}
 }
 
+// isAllowed checks the numeric Telegram user id only — never the @username,
+// which can be changed and re-claimed by someone else.
 func (b *Bot) isAllowed(u platform.Update) bool {
-	allowed := b.cfg.AllowedUsers()
-	return allowed[u.Username] || allowed[u.UserID]
+	if u.UserID != "" && b.cfg.AllowedUsers()[u.UserID] {
+		return true
+	}
+	log.Printf("bot: refused user id=%s (@%s) — add the id to ALLOWED_USERS to allow them", u.UserID, u.Username)
+	return false
 }
 
 func (b *Bot) deny(u platform.Update) {
@@ -137,15 +142,14 @@ func (b *Bot) deny(u platform.Update) {
 func (b *Bot) handleCallback(ctx context.Context, cb platform.Callback) {
 	defer func() { _ = b.adapter.AnswerCallback(cb.CallbackID, "") }()
 
-	allowed := b.cfg.AllowedUsers()
-	if !allowed[cb.Username] && !allowed[cb.UserID] {
+	if cb.UserID == "" || !b.cfg.AllowedUsers()[cb.UserID] {
 		return
 	}
 
 	switch {
 	case strings.HasPrefix(cb.Data, "done:"):
 		id := strings.TrimPrefix(cb.Data, "done:")
-		closedID, err := b.events.Close(id)
+		closedID, err := b.events.CloseExact(id)
 		text := "Couldn't close that — it may already be closed."
 		switch {
 		case err != nil:

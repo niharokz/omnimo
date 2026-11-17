@@ -79,7 +79,9 @@ func (b *Bot) handleNimo(ctx context.Context, u platform.Update) {
 		log.Printf("bot: no reaction configured for backend=%q — check ai.backend_emoji in nimo.yml", backend)
 	}
 
-	go b.extractAndStoreFact(query, text)
+	if backend != "none" {
+		go b.extractAndStoreFact(query, text)
+	}
 }
 
 // checkCooldown enforces the per-user cooldown on /nimo (and a separate,
@@ -127,11 +129,7 @@ func (b *Bot) handleNimoOffline(ctx context.Context, u platform.Update, query st
 			return
 		}
 		lastEdit = time.Now()
-		preview := accumulated
-		if len(preview) > 3500 {
-			preview = preview[len(preview)-3500:]
-		}
-		_ = b.adapter.EditMessage(u.ChatID, status.MessageID, "🙈 …\n\n"+preview, nil)
+		_ = b.adapter.EditMessage(u.ChatID, status.MessageID, "🙈 …\n\n"+tailBytes(accumulated, 3500), nil)
 	}
 
 	raw, err := b.brain.AskStream(ctx, query, system, ai.TierDeep, onChunk)
@@ -144,7 +142,11 @@ func (b *Bot) handleNimoOffline(ctx context.Context, u platform.Update, query st
 	if final == "" {
 		final = "(empty response)"
 	}
-	_ = b.adapter.EditMessage(u.ChatID, status.MessageID, final, nil)
+	// A long answer is split by the adapter: first part here, rest as new messages.
+	if err := b.adapter.EditMessage(u.ChatID, status.MessageID, final, nil); err != nil {
+		log.Printf("bot: /nimo --offline: delivering the answer: %v", err)
+		_, _ = b.adapter.SendMessage(u.ChatID, final, nil)
+	}
 	if reaction := b.cfg.BackendEmoji("ollama"); reaction != "" {
 		_ = b.adapter.SetReaction(u.ChatID, status.MessageID, reaction)
 	}
@@ -154,7 +156,13 @@ func (b *Bot) extractAndStoreFact(query, response string) {
 	system := `Extract one durable personal fact (goal, preference, recurring struggle) ` +
 		`from this exchange, if any. Respond ONLY with JSON: ` +
 		`{"has_fact": true|false, "key": "...", "value": "..."}. No explanation.`
-	raw, _ := b.brain.Ask(context.Background(), fmt.Sprintf("User: %s\nNimo: %s", query, response), system, ai.TierFast, brain.ModeInteractive)
+	// Background mode = local Ollama only: memory extraction never goes online.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	raw, backend := b.brain.Ask(ctx, fmt.Sprintf("User: %s\nNimo: %s", query, response), system, ai.TierFast, brain.ModeBackground)
+	if backend == "none" {
+		return
+	}
 	key, value, hasFact := parseFactJSON(raw)
 	if hasFact && key != "" && value != "" {
 		if err := b.persona.AppendFact(key, value, "chat"); err != nil {
@@ -186,7 +194,7 @@ func (b *Bot) handleNimoEdit(ctx context.Context, u platform.Update, query strin
 
 	case "edit":
 		if intent.ID == "" || intent.Field == "" || intent.Value == "" {
-			_, _ = b.adapter.SendMessage(u.ChatID, "Couldn't figure out what to edit. Be more specific.", nil)
+			_, _ = b.adapter.SendMessage(u.ChatID, "Couldn't figure out what to edit — I need an existing id (see /event --list), a field and a value.", nil)
 			return
 		}
 		_ = b.events.SetPending(u.UserID, intent)
@@ -195,7 +203,7 @@ func (b *Bot) handleNimoEdit(ctx context.Context, u platform.Update, query strin
 
 	case "delete":
 		if intent.ID == "" {
-			_, _ = b.adapter.SendMessage(u.ChatID, "Which event? Be more specific.", nil)
+			_, _ = b.adapter.SendMessage(u.ChatID, "Which event? I couldn't match that to an existing id — see /event --list.", nil)
 			return
 		}
 		_ = b.events.SetPending(u.UserID, intent)

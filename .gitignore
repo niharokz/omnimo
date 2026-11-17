@@ -22,6 +22,7 @@ coverage.*
 
 # Hand-made patches/bundles and backups
 *.patch
+/patch/
 *.zip
 *.bak
 *.orig

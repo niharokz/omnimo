@@ -204,7 +204,7 @@ func jsonReply(status int, v any) func(http.ResponseWriter) {
 
 func newTestBot(t *testing.T, stub *stubTrove) (*Bot, *fakeAdapter, *httptest.Server) {
 	t.Helper()
-	t.Setenv("ALLOWED_USERS", "alice")
+	t.Setenv("ALLOWED_USERS", "1")
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
 	cfg, err := config.Load("/nonexistent/nimo.yml", "/nonexistent/omnimo.yml")
@@ -429,7 +429,7 @@ func TestCallbackAppliesActionThenRedrawsTheListInPlace(t *testing.T) {
 	b, fa, _ := newTestBot(t, stub)
 
 	b.handleDownloadCallback(context.Background(), platform.Callback{
-		ChatID: "c1", MessageID: "m7", Username: "alice", Data: "dl:pause:t-1",
+		ChatID: "c1", MessageID: "m7", UserID: "1", Username: "alice", Data: "dl:pause:t-1",
 	})
 
 	if stub.requests[0] != "POST /api/v1/jobs/t-1/pause" {

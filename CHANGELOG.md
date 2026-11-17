@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.0.2
+
+Security and reliability pass. **Before upgrading:** `ALLOWED_USERS` must hold your numeric
+Telegram id, and the data folder must belong to `PUID:PGID` (see README).
+
+- **Bot token no longer reaches the logs.** Telegram URLs embed the token; the library's logger
+  and every Telegram error are now scrubbed.
+- **Access is by numeric user id only.** Usernames in `ALLOWED_USERS` are ignored (and warned
+  about at startup); a refused user's id is logged. Strangers get no reply to unknown commands.
+- **Container hardening.** Runs as `PUID:PGID` instead of root, read-only root filesystem, all
+  capabilities dropped, `no-new-privileges`. Build on Go 1.26, run on Alpine 3.23.
+  `OLLAMA_IMAGE_TAG` pins the Ollama image.
+- **Online AI is opt-in.** `ai.online.auto_fallback` now defaults to `false`. Briefings and memory
+  extraction never go online (briefings wrongly did when `ai.online.enabled` was true). Every
+  online request is logged.
+- **Commands run in parallel** (up to 8), so `/nimo --offline` no longer blocks `/note` or button
+  taps. All Telegram HTTP calls have timeouts. `pending.json` is guarded by a lock.
+- **Events:** an empty query can no longer close the first event; buttons and AI-staged deletes
+  match the exact id only; AI edits/deletes must name an existing id; new events always get a
+  non-empty, unique id (non-Latin titles included). `/event --delete` reports the id it closed.
+- **Long messages** are split on whole characters (Hindi/emoji text is no longer rejected), and a
+  long `/nimo --offline` answer continues in follow-up messages instead of being lost.
+- **Outbox:** a sent message whose file can't be removed is never re-sent; briefing commentary no
+  longer delays queued alerts.
+- Small fixes: `omnimo ask -of` works; updates without a sender are ignored; Ollama list checks the
+  HTTP status; DeepSeek retries 5xx and tolerates a trailing `/` in `base_url`; a lock file that
+  can't be opened is reported as such, not as "busy". Removed dead code (`registry.go`,
+  `formatGB`, `ReactionOfflineAck`, `ai.ErrUnavailable`).
+
 ## 1.0.1
 
 - **No secrets, host paths or personal names in the repo.** All of them come from `.env`;

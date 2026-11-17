@@ -94,8 +94,9 @@ type Processor struct {
 	brain   *brain.Brain
 	persona *persona.Persona
 
-	failMu   sync.Mutex
-	lastFail map[string]time.Time // absolute file path -> last send-failure time, for the 30s retry backoff
+	failMu    sync.Mutex
+	lastFail  map[string]time.Time // absolute file path -> last send-failure time, for the 30s retry backoff
+	delivered map[string]bool      // sent, but the file could not be removed — never send these again
 }
 
 // New builds a Processor. brain/persona may be nil if the caller never
@@ -104,11 +105,12 @@ type Processor struct {
 // gracefully (logged, commentary skipped) rather than panicking.
 func New(cfg *config.Config, sender Sender, br *brain.Brain, p *persona.Persona) *Processor {
 	return &Processor{
-		cfg:      cfg,
-		sender:   sender,
-		brain:    br,
-		persona:  p,
-		lastFail: map[string]time.Time{},
+		cfg:       cfg,
+		sender:    sender,
+		brain:     br,
+		persona:   p,
+		lastFail:  map[string]time.Time{},
+		delivered: map[string]bool{},
 	}
 }
 
@@ -212,6 +214,13 @@ func (p *Processor) processFileSafe(ctx context.Context, chatID, dir, failedDir,
 func (p *Processor) processFile(ctx context.Context, chatID, dir, failedDir, name string) {
 	path := filepath.Join(dir, name)
 
+	// Already sent but still on disk (remove failed earlier): just retry the
+	// cleanup, never the send.
+	if p.wasDelivered(path) {
+		p.finish(path, failedDir, name)
+		return
+	}
+
 	// Send-failure backoff: don't retry a file in a tight loop — wait at
 	// least 30s between attempts on the same file.
 	if p.recentlyFailed(path) {
@@ -279,24 +288,60 @@ func (p *Processor) processFile(ctx context.Context, chatID, dir, failedDir, nam
 			p.markFailed(path, err)
 			return
 		}
-		// The agenda itself is delivered — remove the file now so a
-		// restart (or a slow AI call below) can never resend it, even if
-		// the commentary step fails.
-		if err := os.Remove(path); err != nil {
-			log.Printf("outbox: removing delivered briefing %s: %v", name, err)
-		}
-		p.clearFailure(path)
-		log.Printf("outbox: sent %s (%s, %s)", name, msg.Kind, msg.Source)
-		p.sendBriefingCommentary(ctx, chatID, msg.Text)
-		return
+		// The slow AI commentary runs on its own goroutine so alerts queued
+		// behind the briefing are not held up for minutes.
+		go p.commentarySafe(ctx, chatID, msg.Text)
 	}
 
-	if err := os.Remove(path); err != nil {
-		log.Printf("outbox: removing sent %s: %v", name, err)
+	log.Printf("outbox: sent %s (%s, %s)", name, msg.Kind, msg.Source)
+	p.clearFailure(path)
+	p.finish(path, failedDir, name)
+}
+
+// finish removes a delivered file. If that fails (e.g. the file belongs to
+// another user), it is parked in failed/ or, failing that too, remembered
+// so it is never sent twice by this process.
+func (p *Processor) finish(path, failedDir, name string) {
+	err := os.Remove(path)
+	if err == nil || os.IsNotExist(err) {
+		p.setDelivered(path, false)
 		return
 	}
-	p.clearFailure(path)
-	log.Printf("outbox: sent %s (%s, %s)", name, msg.Kind, msg.Source)
+	if os.Rename(path, filepath.Join(failedDir, name+".sent")) == nil {
+		p.setDelivered(path, false)
+		return
+	}
+	if !p.wasDelivered(path) {
+		log.Printf("outbox: %s was sent but cannot be removed (%v) — fix the folder permissions; it will not be re-sent", name, err)
+	}
+	p.setDelivered(path, true)
+}
+
+func (p *Processor) wasDelivered(path string) bool {
+	p.failMu.Lock()
+	defer p.failMu.Unlock()
+	return p.delivered[path]
+}
+
+func (p *Processor) setDelivered(path string, on bool) {
+	p.failMu.Lock()
+	defer p.failMu.Unlock()
+	if on {
+		p.delivered[path] = true
+	} else {
+		delete(p.delivered, path)
+	}
+}
+
+// commentarySafe is sendBriefingCommentary with panic recovery (it runs on
+// its own goroutine, outside processFileSafe's recovery).
+func (p *Processor) commentarySafe(ctx context.Context, chatID, agenda string) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("outbox: panic in briefing commentary: %v\n%s", r, debug.Stack())
+		}
+	}()
+	p.sendBriefingCommentary(ctx, chatID, agenda)
 }
 
 // sendBriefingCommentary generates Nimo's commentary on an already-sent

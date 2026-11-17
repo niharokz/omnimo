@@ -31,7 +31,7 @@ network `homelab` (`docker network create homelab`), optionally a running Trove.
 ```bash
 git clone <your-repo-url> omnimo && cd omnimo
 cp .env.example .env          # then edit: see the comments in the file
-mkdir -p "$NOTE_PATH/data"    # the NOTE_PATH you put in .env
+mkdir -p "$NOTE_PATH/data"    # the NOTE_PATH you put in .env; must belong to PUID:PGID
 docker compose up -d --build
 docker compose logs -f omnimo
 docker exec -it omnimo /app/omnimo health
@@ -95,5 +95,8 @@ go vet ./... && go test -race ./...
 ## Security notes
 
 - `.env` is git-ignored and excluded from the Docker build context; never commit it.
-- Only users in `ALLOWED_USERS` can use the bot. The Trove token is never logged.
+- Only the numeric Telegram user ids in `ALLOWED_USERS` can use the bot (usernames are ignored).
+- The Telegram and Trove tokens are never logged.
+- The container runs as `PUID:PGID` (not root), read-only, with all capabilities dropped.
+- Nothing is sent to an online AI unless you switch it on in `config/nimo.yml`.
 - Rotate any token that was ever committed — git history keeps it.

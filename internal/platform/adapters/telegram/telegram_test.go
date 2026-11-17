@@ -1,8 +1,10 @@
 package telegram
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestSplitMessageUnderLimit(t *testing.T) {
@@ -63,4 +65,27 @@ func chunkLens(chunks []string) []int {
 		lens[i] = len(c)
 	}
 	return lens
+}
+
+// Chunks must stay valid UTF-8 even with no newline to cut at.
+func TestSplitMessageKeepsWholeCharacters(t *testing.T) {
+	text := strings.Repeat("क", 3000) // 9000 bytes, 3 bytes per character
+	chunks := splitMessage(text, 4000)
+	if strings.Join(chunks, "") != text {
+		t.Fatal("chunks do not add up to the original text")
+	}
+	for i, c := range chunks {
+		if !utf8.ValidString(c) || len(c) > 4000 {
+			t.Errorf("chunk %d invalid (len %d)", i, len(c))
+		}
+	}
+}
+
+// The bot token must never survive into an error or log line.
+func TestRedactRemovesToken(t *testing.T) {
+	a := New("123456:SECRET")
+	err := a.redactErr("telegram: send", errors.New(`Post "https://api.telegram.org/bot123456:SECRET/sendMessage": EOF`))
+	if strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("token leaked: %v", err)
+	}
 }

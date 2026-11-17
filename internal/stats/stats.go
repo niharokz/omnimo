@@ -1,7 +1,7 @@
 // Package stats reports host health for /stats: memory, disk, load average,
 // uptime, and (best-effort) CPU temperature. Reads directly from /proc and
-// /sys — no external library — matching the current container's bind-mount
-// of the host's /proc and /sys as read-only (see docker-compose.yml).
+// /sys — no external library. Inside the container these still show the
+// host's memory, load and uptime; disk is the container's root filesystem.
 package stats
 
 import (

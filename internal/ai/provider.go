@@ -48,19 +48,11 @@ type StreamingProvider interface {
 	AskStream(ctx context.Context, prompt, system string, tier Tier, onChunk func(string)) (string, error)
 }
 
-// ErrUnavailable is returned by a provider that cannot currently serve a
-// request (e.g. Ollama unreachable). Callers (internal/brain) use this to
-// decide whether a fallback applies.
-var ErrUnavailable = &unavailableError{}
-
+// unavailableError marks a provider that cannot serve a request right now
+// (e.g. Ollama unreachable).
 type unavailableError struct{ msg string }
 
-func (e *unavailableError) Error() string {
-	if e.msg == "" {
-		return "ai: provider unavailable"
-	}
-	return e.msg
-}
+func (e *unavailableError) Error() string { return e.msg }
 
-// NewUnavailableError wraps a reason as an ErrUnavailable-compatible error.
+// NewUnavailableError wraps a reason as a "provider unavailable" error.
 func NewUnavailableError(reason string) error { return &unavailableError{msg: reason} }

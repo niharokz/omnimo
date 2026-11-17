@@ -2,7 +2,6 @@ package ollama
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -110,8 +109,4 @@ func estimateSizeGB(tag string) (gb float64, known bool) {
 
 	gb = params * bitsPerParam / 8.0
 	return gb, true
-}
-
-func formatGB(gb float64) string {
-	return fmt.Sprintf("%.1fGB", gb)
 }

@@ -49,9 +49,15 @@ func (b *Bot) parseEditIntent(ctx context.Context, query string) (events.Pending
 		Field:  asString(obj["field"]),
 		Value:  asString(obj["value"]),
 	}
+	// Edit/delete must name an event that really exists (the model can
+	// invent ids); an unknown id is blanked so callers ask again.
+	if (intent.Action == "edit" || intent.Action == "delete") && !b.events.HasActive(intent.ID) {
+		intent.ID = ""
+	}
 	if intent.Action == "add" {
+		intent.ID = events.SlugID(asString(obj["id"]), asString(obj["title"]))
 		intent.Event = events.Event{
-			ID:        asString(obj["id"]),
+			ID:        intent.ID,
 			Title:     asString(obj["title"]),
 			Date:      asString(obj["date"]),
 			Status:    asString(obj["status"]),
@@ -95,8 +101,8 @@ func (b *Bot) handleEvent(ctx context.Context, u platform.Update) {
 
 	case "--edit":
 		intent, ok := b.parseEditIntent(ctx, rest)
-		if !ok || intent.Action != "edit" {
-			_, _ = b.adapter.SendMessage(u.ChatID, "Couldn't parse that edit.", nil)
+		if !ok || intent.Action != "edit" || intent.ID == "" || intent.Field == "" || intent.Value == "" {
+			_, _ = b.adapter.SendMessage(u.ChatID, "Couldn't parse that edit — I need an existing id (see /event --list), a field and a value.", nil)
 			return
 		}
 		_ = b.events.SetPending(u.UserID, intent)
@@ -115,12 +121,12 @@ func (b *Bot) handleEvent(ctx context.Context, u platform.Update) {
 			_, _ = b.adapter.SendMessage(u.ChatID, "Usage: /event --delete <id or title>", nil)
 			return
 		}
-		deleted, err := b.events.Delete(rest)
+		id, err := b.events.Close(rest)
 		switch {
 		case err != nil:
 			_, _ = b.adapter.SendMessage(u.ChatID, eventsBusyText(err), nil)
-		case deleted:
-			_, _ = b.adapter.SendMessage(u.ChatID, "🗑️ Deleted "+rest+".", nil)
+		case id != "":
+			_, _ = b.adapter.SendMessage(u.ChatID, "🗑️ Deleted "+id+".", nil)
 		default:
 			_, _ = b.adapter.SendMessage(u.ChatID, "Couldn't find "+rest+".", nil)
 		}
@@ -185,7 +191,9 @@ func (b *Bot) confirmPending(u platform.Update) {
 		mutErr = b.events.Edit(intent.ID, intent.Field, intent.Value)
 		ok2 = mutErr == nil
 	case "delete":
-		ok2, mutErr = b.events.Delete(intent.ID)
+		var id string
+		id, mutErr = b.events.CloseExact(intent.ID) // exact id only: this came from the model
+		ok2 = id != ""
 	}
 
 	reaction := b.cfg.ReactionEvent("failure")

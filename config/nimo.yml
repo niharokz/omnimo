@@ -16,9 +16,12 @@ ai:
     edit_interval_seconds: 3             # how often the live status message is edited in --offline mode
     auto_pull: true                      # pull configured models on startup if missing (RAM-guarded)
     mem_limit_gb: 12                     # .env OLLAMA_MEM_LIMIT_GB overrides; keep equal to the ollama container's mem_limit
-  online:                                # optional cloud fallback; key = NIMO_ONLINE_API_KEY in .env
-    enabled: false                       # true = always use online first
-    auto_fallback: true                  # if Ollama is slow/down, answer online (only when a key is set)
+  online:                                # optional cloud AI; key = NIMO_ONLINE_API_KEY in .env
+    enabled: false                       # true = /nimo always answers online
+    auto_fallback: false                 # true = if Ollama is slow/down, /nimo answers online instead.
+                                         # That sends your question, persona, remembered facts and note
+                                         # context to the provider. Briefings, memory extraction and
+                                         # --offline never go online, whatever is set here.
     provider: deepseek
     base_url: "https://api.deepseek.com/v1"
     temperature: 0.0

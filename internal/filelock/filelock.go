@@ -7,6 +7,7 @@
 package filelock
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -16,6 +17,9 @@ import (
 // pollInterval is how often a blocked Lock retries the non-blocking flock
 // call while waiting for timeout.
 const pollInterval = 100 * time.Millisecond
+
+// ErrTimeout means another holder kept the lock for the whole timeout.
+var ErrTimeout = errors.New("filelock: timed out waiting for lock")
 
 // Lock takes an exclusive flock on path (creating it if missing) and
 // returns a function that releases it. It retries non-blocking up to
@@ -41,7 +45,7 @@ func Lock(path string, timeout time.Duration) (unlock func(), err error) {
 		}
 		if time.Now().After(deadline) {
 			f.Close()
-			return nil, fmt.Errorf("filelock: timed out waiting for lock on %s", path)
+			return nil, fmt.Errorf("%w on %s", ErrTimeout, path)
 		}
 		time.Sleep(pollInterval)
 	}

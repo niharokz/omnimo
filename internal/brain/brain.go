@@ -7,6 +7,7 @@ package brain
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"gitlab.com/niharokz/omnimo/internal/ai"
@@ -43,8 +44,8 @@ func (b *Brain) onlineProvider() (ai.Provider, error) {
 // Ask resolves one AI call per the configured mode/tier rules:
 //
 //	ModeInteractive: try Ollama up to InteractiveTimeoutSeconds; on timeout
-//	  or failure, fall back online if OnlineAutoFallback (or always online
-//	  if OnlineEnabled forces it).
+//	  or failure, fall back online only if OnlineAutoFallback is switched on
+//	  (or always online if OnlineEnabled forces it).
 //	ModeBackground: Ollama only, up to BackgroundTimeoutSeconds, never
 //	  falls back online — used for /nimo --offline and unattended/scheduled
 //	  calls where nobody's waiting and a slow-but-local answer is fine.
@@ -54,10 +55,7 @@ func (b *Brain) onlineProvider() (ai.Provider, error) {
 // return in the "no backend available" case, mirroring the Python
 // ai_client.ask()'s "never raises" contract.
 func (b *Brain) Ask(ctx context.Context, prompt, system string, tier ai.Tier, mode Mode) (text, backend string) {
-	if b.cfg.OnlineEnabled() {
-		return b.askOnline(ctx, prompt, system, tier)
-	}
-
+	// Background first: it must stay local even when online is forced on.
 	if mode == ModeBackground {
 		bgCtx, cancel := context.WithTimeout(ctx, time.Duration(b.cfg.BackgroundTimeoutSeconds())*time.Second)
 		defer cancel()
@@ -66,6 +64,10 @@ func (b *Brain) Ask(ctx context.Context, prompt, system string, tier ai.Tier, mo
 			return fmt.Sprintf("[error: offline/background Ollama call failed: %v]", err), "none"
 		}
 		return result, "ollama"
+	}
+
+	if b.cfg.OnlineEnabled() {
+		return b.askOnline(ctx, prompt, system, tier)
 	}
 
 	// Interactive: short patience window on Ollama first.
@@ -87,6 +89,7 @@ func (b *Brain) askOnline(ctx context.Context, prompt, system string, tier ai.Ti
 	if err != nil {
 		return fmt.Sprintf("[error: %v]", err), "none"
 	}
+	log.Printf("brain: sending this request to the online provider %q", provider.Name())
 	result, err := provider.Ask(ctx, prompt, system, tier)
 	if err != nil {
 		return fmt.Sprintf("[error: %s failed: %v]", provider.Name(), err), "none"

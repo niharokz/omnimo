@@ -153,6 +153,9 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 		return nil, ai.NewUnavailableError(fmt.Sprintf("ollama: list failed: %v", err))
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ollama: list HTTP %d", resp.StatusCode)
+	}
 	var out struct {
 		Models []ModelInfo `json:"models"`
 	}

@@ -9,7 +9,7 @@
 
 services:
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:${OLLAMA_IMAGE_TAG:-latest}
     container_name: ollama
     restart: unless-stopped
     mem_limit: ${OLLAMA_MEM_LIMIT_GB:-12}g
@@ -35,6 +35,13 @@ services:
     restart: unless-stopped
     depends_on:
       - ollama
+    # Runs as you, not root: files in the data folder stay yours on the host.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       - TZ=${TZ:-UTC}
       # secrets
@@ -61,8 +68,6 @@ services:
       - ./config:/app/config:ro
     networks:
       - homelab
-    stdin_open: true
-    tty: true
 
 volumes:
   ollama_data:

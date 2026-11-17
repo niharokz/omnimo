@@ -4,7 +4,32 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
+
+// headBytes returns at most n bytes from the start of s, never cutting a
+// multi-byte character in half.
+func headBytes(s string, n int) string {
+	if n <= 0 || len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// tailBytes is headBytes for the end of s.
+func tailBytes(s string, n int) string {
+	if n <= 0 || len(s) <= n {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
+}
 
 var (
 	codeFenceRe = regexp.MustCompile("```(?:json)?")

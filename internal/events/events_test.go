@@ -182,3 +182,48 @@ func TestTitleWithSpecialCharsPreserved(t *testing.T) {
 		t.Errorf("title not preserved: got %q, want %q", data.Active[0].Title, title)
 	}
 }
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	dir := t.TempDir()
+	return testStore(t, filepath.Join(dir, "event.md"), filepath.Join(dir, "pending.json"))
+}
+
+// An empty query must never close anything (it used to match the first event).
+func TestCloseEmptyQueryMatchesNothing(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Append(Event{ID: "a", Title: "Alpha", Date: "2026-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"", "   "} {
+		if id, err := s.Close(q); err != nil || id != "" {
+			t.Errorf("Close(%q) = %q, %v; want no match", q, id, err)
+		}
+	}
+	if id, _ := s.CloseExact("alph"); id != "" {
+		t.Errorf("CloseExact must not fuzzy-match, closed %q", id)
+	}
+	if n := len(s.LoadOrEmpty().Active); n != 1 {
+		t.Errorf("active events = %d, want 1", n)
+	}
+}
+
+// New events always get a non-empty, unique id — even from a non-Latin title.
+func TestAppendAssignsUsableUniqueID(t *testing.T) {
+	s := newTestStore(t)
+	for _, e := range []Event{{ID: "क्षण", Title: "क्षण"}, {ID: "", Title: "Morning Run"}, {ID: "morning-run", Title: "Again"}} {
+		if err := s.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]bool{}
+	for _, e := range s.LoadOrEmpty().Active {
+		if e.ID == "" || seen[e.ID] {
+			t.Errorf("bad or duplicate id %q", e.ID)
+		}
+		seen[e.ID] = true
+	}
+	if !seen["morning-run"] || !seen["morning-run-2"] {
+		t.Errorf("ids = %v", seen)
+	}
+}

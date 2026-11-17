@@ -51,10 +51,7 @@ func (b *Bot) gatherContext(query string) string {
 		if err != nil {
 			continue
 		}
-		text := string(data)
-		if len(text) > cap {
-			text = text[:cap]
-		}
+		text := headBytes(string(data), cap)
 		parts = append(parts, fmt.Sprintf("[%s]\n%s", section, text))
 	}
 	return strings.Join(parts, "\n\n")

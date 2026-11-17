@@ -27,9 +27,3 @@ func TestEstimateSizeGB(t *testing.T) {
 		}
 	}
 }
-
-func TestFormatGB(t *testing.T) {
-	if got := formatGB(4.0); got != "4.0GB" {
-		t.Errorf("formatGB(4.0) = %q, want %q", got, "4.0GB")
-	}
-}

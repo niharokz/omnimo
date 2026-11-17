@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.0.1)
+# omnimo — architecture (v1.0.2)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.
@@ -17,7 +17,7 @@ One Go binary (`omnimo`) with subcommands, run as a container next to Ollama:
 | `omnimo models list\|pull\|rm\|update` | see and manage Ollama models |
 | `omnimo persona show\|path\|reset` | see and manage the personality files |
 | `omnimo health` | PASS/FAIL check of Ollama, Trove, outbox, events |
-| `omnimo version` | prints `1.0.1` (`internal/version`) |
+| `omnimo version` | prints `1.0.2` (`internal/version`) |
 
 Responsibilities: talk to the user on Telegram (`/nimo`, `/note`, `/event`,
 `/done`, `/download`, `/stats`), answer with a local Ollama model (online
@@ -43,7 +43,7 @@ the separate **Trove** downloader.
 | `TELEGRAM_BOT_TOKEN` | yes | `config.TelegramBotToken` | bot token |
 | `TROVE_TOKEN_OMNIMO` | for /download | `config.TroveToken` | Trove Bearer token (never logged) |
 | `NIMO_ONLINE_API_KEY` | if online AI used | `config.OnlineAPIKey` | DeepSeek key |
-| `ALLOWED_USERS` | yes | `config.AllowedUsers` | usernames/ids, comma-separated (merged with the YAML list) |
+| `ALLOWED_USERS` | yes | `config.AllowedUsers` | numeric Telegram user ids only, comma-separated (merged with the YAML list); usernames are ignored |
 | `NOTIFY_CHAT_ID` | for outbox | `config.NotifyChatID` | chat id that receives outbox messages |
 | `OMNIMO_USER_NAME` | no (`friend`) | `config.UserName` | fills `{{user}}` in persona files |
 | `OMNIMO_USER_NICKNAMES` | no | `config.PersonaNicknames` | comma list Nimo may use |
@@ -187,13 +187,15 @@ Every AI call carries an `ai.Mode`:
 
 - **`ModeInteractive`** — someone's waiting (`/nimo`, `/nimo -e`, `omnimo
   ask`). Ollama gets `ai.ollama.interactive_timeout_seconds` (default 15s);
-  on timeout/failure, falls back online if `ai.online.auto_fallback`.
+  on timeout/failure, falls back online only if `ai.online.auto_fallback`
+  is switched on (default off).
 - **`ModeBackground`** — nobody's watching (`/nimo --offline`, `omnimo ask
   --offline`). Ollama only, up to `ai.ollama.background_timeout_seconds`
   (default 900s), never falls back online.
 
-`ai.online.enabled: true` short-circuits both — always online, regardless
-of mode. This mapping (which call path uses which mode) is fixed in
+`ai.online.enabled: true` makes interactive calls always go online.
+Background calls (briefing commentary, memory extraction, `--offline`)
+stay on Ollama whatever is configured, and every online request is logged. This mapping (which call path uses which mode) is fixed in
 `internal/bot`'s handlers, not configurable per-call beyond the explicit
 `--offline` flag.
 
@@ -392,8 +394,10 @@ the same thing).
      follow-up. A failed/empty AI call is logged and otherwise ignored —
      the agenda already went out.
 
-**Processing**: one goroutine, started from `Bot.Start`, stopped by `ctx`. Messages are handled one at a time
-(Ollama only runs one request at a time anyway). Polls every
+**Processing**: one goroutine, started from `Bot.Start`, stopped by `ctx`. Messages are sent one at a time,
+in order; only a briefing's AI commentary runs on its own goroutine so it
+never delays the messages queued behind it. A sent file that cannot be
+removed is parked in `failed/<name>.sent` (or remembered) and never re-sent. Polls every
 `outbox.poll_seconds` (config/omnimo.yml, default 5s) — no fsnotify needed. Every message is
 wrapped in panic recovery so one bad file can never stop the loop.
 
@@ -408,8 +412,8 @@ wrapped in panic recovery so one bad file can never stop the loop.
   move to `failed/`, log it.
 
 **Recipient**: `NOTIFY_CHAT_ID` (`.env`, numeric Telegram chat id — Omnimo
-needs a chat id to send unprompted; `ALLOWED_USERS` may hold usernames
-instead). If unset at startup, the processor logs a warning and never
+needs a chat id to send unprompted; for a private chat it is the same
+number as your id in `ALLOWED_USERS`). If unset at startup, the processor logs a warning and never
 starts the polling loop — files just wait until it's set and the bot
 restarts.
 
@@ -507,6 +511,15 @@ Trove token.
   restricts reactions to a **fixed emoji allow-list** (not arbitrary
   Unicode) — a disallowed emoji 400s. Known-good ones currently in use:
   ❤ 👍 👎 🙈 🐳 👀 🎯 🚫 📊.
+- **The bot token is part of every API URL**, so any raw library error
+  or log line would leak it. `telegram.Adapter` installs a scrubbing
+  logger (`tgbotapi.SetLogger`) and passes every error through
+  `redactErr` — keep new Telegram calls on that path.
+- **Updates are dispatched in parallel** (up to 8 goroutines), so shared
+  state needs a lock (`Bot.cooldownMu`, `events.Store.pendingMu`, the
+  events flock). Text is split on whole characters at 4000 bytes;
+  `EditMessage` puts the first chunk in the edited message and sends the
+  rest as new ones.
 - **Reactions attach to the triggering message**, not a bot reply —
   that's why `platform.Update.MessageID` exists; `/note` and the `/nimo`
   ack both react on the user's own message via that field, never by
@@ -574,13 +587,13 @@ purpose is in the package map and sections above; tests sit next to code as
 - `cmd/omnimo/persona.go`: cmdPersona
 - `internal/ai/provider.go`: Tier Mode Provider StreamingProvider unavailableError unavailableError.Error NewUnavailableError
 - `internal/ai/providers/deepseek/deepseek.go`: Client New Client.Name chatMessage Client.Ask Client.doRequest BalanceInfo Balance Client.GetBalance
-- `internal/ai/providers/ollama/ensure.go`: EnsureResult EnsureModels estimateSizeGB formatGB
+- `internal/ai/providers/ollama/ensure.go`: EnsureResult EnsureModels estimateSizeGB
 - `internal/ai/providers/ollama/ollama.go`: Client New Client.Name Client.modelFor Client.Ask Client.AskStream chatMessage chatRequest chatStreamChunk Client.chat ModelInfo Client.ListModels PullProgress Client.Pull Client.Delete
 - `internal/bot/bot.go`: Bot New Bot.Start Bot.recoverUpdate Bot.recoverCallback Bot.isAllowed Bot.deny Bot.handleCallback
 - `internal/bot/done.go`: Bot.handleDone
 - `internal/bot/download.go`: Bot.handleDownload splitDownloadFlags duplicateLine Bot.listDownloads Bot.renderOpenList Bot.listHistory Bot.handleDownloadCallback statusLine jobTitle truncateRunes formatBytes formatSpeed formatETA jobButtons
 - `internal/bot/event.go`: Bot.parseEditIntent Bot.handleEvent Bot.closeEvent eventsBusyText Bot.confirmPending Bot.cancelPending
-- `internal/bot/helpers.go`: stripThinking extractJSON parseFactJSON asString
+- `internal/bot/helpers.go`: headBytes tailBytes stripThinking extractJSON parseFactJSON asString
 - `internal/bot/nimo.go`: Bot.handleNimo Bot.checkCooldown Bot.handleNimoOffline Bot.extractAndStoreFact Bot.handleNimoEdit
 - `internal/bot/note.go`: Bot.handleNote Bot.appendNote Bot.saveNewNote Bot.ackNote
 - `internal/bot/plaintext.go`: Bot.handlePlainText Bot.handleUnknown
@@ -588,19 +601,17 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/bot/start.go`: Bot.handleStart Bot.handleHelp
 - `internal/bot/stats.go`: Bot.handleStats Bot.deepseekUsageLine
 - `internal/brain/brain.go`: Brain New Brain.onlineProvider Brain.Ask Brain.askOnline Brain.AskStream Mode
-- `internal/config/config.go`: Config Load ResolveConfigPaths Config.Reload loadInto Config.Get Config.getString Config.getBool Config.getInt Config.getFloat Config.getStringSlice envString splitList Config.TelegramBotToken Config.OnlineAPIKey Config.AllowedUsers Config.Validate Config.PlatformActive Config.OllamaHost Config.ModelFast Config.ModelDeep Config.InteractiveTimeoutSeconds Config.BackgroundTimeoutSeconds Config.OllamaEditIntervalSeconds Config.OllamaAutoPull Config.OllamaMemLimitGB Config.OnlineEnabled Config.OnlineAutoFallback Config.OnlineProvider Config.OnlineBaseURL Config.OnlineTemperature Config.OnlineModelFast Config.OnlineModelDeep Config.BackendEmoji Config.NimoCooldownSeconds Config.NimoOfflineCooldownSeconds Config.UserName Config.PersonaNicknames Config.DataDir Config.dataPath Config.EventsFile Config.PendingFile Config.NoteFile Config.NotesDir Config.LTMFile Config.OutboxDir Config.PersonaDir Config.NimoPersonaFile Config.OmnimoVoiceFile Config.ContextFiles Config.ContextKeywords Config.ContextMaxChars Config.EventDefault Config.PendingTTLSeconds Config.TroveURL Config.TroveTimeoutSeconds Config.TroveToken Config.ReactionNimoAck Config.ReactionNote Config.ReactionDownloadAck Config.ReactionEvent Config.ReactionOfflineAck Config.ReactionStatsAck RoutingRule Config.MessageRouting Config.OutboxPollSeconds Config.OutboxMaxAgeHours Config.NotifyChatID Config.BriefingPrompt
-- `internal/events/events.go`: sanitizeID cleanStatus normalizeFrequency normalizePriority Event Data Store NewStore fileFormat BusyError BusyError.Error Store.busyError Store.withLock Store.Load Store.LoadOrEmpty Store.write Store.ListActiveText Store.Append Store.Close Store.Delete Store.Edit Store.FormatPreview PendingIntent Store.LoadPending Store.SavePending Store.SetPending Store.PopPending
+- `internal/config/config.go`: Config Load ResolveConfigPaths Config.Reload loadInto Config.Get Config.getString Config.getBool Config.getInt Config.getFloat Config.getAnySlice envString splitList Config.TelegramBotToken Config.OnlineAPIKey Config.allowedEntries isNumericID Config.AllowedUsers Config.IgnoredAllowedEntries Config.Validate Config.PlatformActive Config.OllamaHost Config.ModelFast Config.ModelDeep Config.InteractiveTimeoutSeconds Config.BackgroundTimeoutSeconds Config.OllamaEditIntervalSeconds Config.OllamaAutoPull Config.OllamaMemLimitGB Config.OnlineEnabled Config.OnlineAutoFallback Config.OnlineProvider Config.OnlineBaseURL Config.OnlineTemperature Config.OnlineModelFast Config.OnlineModelDeep Config.BackendEmoji Config.NimoCooldownSeconds Config.NimoOfflineCooldownSeconds Config.UserName Config.PersonaNicknames Config.DataDir Config.dataPath Config.EventsFile Config.PendingFile Config.NoteFile Config.NotesDir Config.LTMFile Config.OutboxDir Config.PersonaDir Config.NimoPersonaFile Config.OmnimoVoiceFile Config.ContextFiles Config.ContextKeywords Config.ContextMaxChars Config.EventDefault Config.PendingTTLSeconds Config.TroveURL Config.TroveTimeoutSeconds Config.TroveToken Config.ReactionNimoAck Config.ReactionNote Config.ReactionDownloadAck Config.ReactionEvent Config.ReactionStatsAck RoutingRule Config.MessageRouting Config.OutboxPollSeconds Config.OutboxMaxAgeHours Config.NotifyChatID Config.BriefingPrompt
+- `internal/events/events.go`: sanitizeID SlugID cleanStatus normalizeFrequency normalizePriority Event Data Store NewStore fileFormat BusyError BusyError.Error Store.busyError Store.withLock Store.Load Store.LoadOrEmpty Store.write Store.ListActiveText Store.Append Store.HasActive Store.Close Store.CloseExact Store.closeMatch Store.Edit Store.FormatPreview PendingIntent Store.LoadPending Store.SavePending Store.SetPending Store.PopPending
 - `internal/filelock/filelock.go`: Lock
-- `internal/outbox/outbox.go`: Message Write Sender Processor New Processor.Start Processor.loop Processor.ProcessOnce Processor.processOnce Processor.processFileSafe Processor.processFile Processor.sendBriefingCommentary Processor.send Processor.moveToFailed Processor.recentlyFailed Processor.markFailed Processor.clearFailure stripThinking
+- `internal/outbox/outbox.go`: Message Write Sender Processor New Processor.Start Processor.loop Processor.ProcessOnce Processor.processOnce Processor.processFileSafe Processor.processFile Processor.finish Processor.wasDelivered Processor.setDelivered Processor.commentarySafe Processor.sendBriefingCommentary Processor.send Processor.moveToFailed Processor.recentlyFailed Processor.markFailed Processor.clearFailure stripThinking
 - `internal/persona/files.go`: Default Path Seed Reset render
 - `internal/persona/persona.go`: Persona New Persona.Load timeOfDay Persona.randomNickname Streak Persona.computeStreak isOverdue stripTime Persona.MoodLabel Fact Persona.AppendFact Persona.LoadFacts Persona.BuildSystemPrompt
 - `internal/persona/voice.go`: Voice NewVoice Voice.Text sections
 - `internal/platform/adapter.go`: Button Keyboard Message Callback Update CommandHandlers Adapter ErrNotImplemented ErrNotImplemented.Error
 - `internal/platform/adapters/discord/discord.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
 - `internal/platform/adapters/line/line.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
-- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage Adapter.AnswerCallback Adapter.SetReaction
-- `internal/platform/registry.go`: Factory
+- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.redact Adapter.redactErr safeLogger safeLogger.Println safeLogger.Printf Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage Adapter.AnswerCallback Adapter.SetReaction
 - `internal/stats/stats.go`: Report Collect readMemInfo readLoadAvg readUptime readTemp diskUsage Report.Format formatDuration
 - `internal/trove/trove.go`: Job AddRequest AddResult APIError APIError.Error IsUnauthorized IsConflict IsNotFound hasStatus Client New Client.String Client.BaseURL Client.Add Client.List Client.Action Client.Delete Client.Health Client.do
 - `internal/version/version.go`: —
-

@@ -97,6 +97,9 @@ func (c *Client) doRequest(ctx context.Context, payload map[string]any) (text st
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return "", true, fmt.Errorf("rate limited (429)")
 	}
+	if resp.StatusCode >= 500 {
+		return "", true, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", false, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

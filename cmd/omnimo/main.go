@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"gitlab.com/niharokz/omnimo/internal/ai"
 	"gitlab.com/niharokz/omnimo/internal/ai/providers/ollama"
@@ -168,8 +169,9 @@ func notifyFirstAllowedUser(cfg *config.Config, adapter platform.Adapter, text s
 func cmdAsk(args []string) {
 	fs := flag.NewFlagSet("ask", flag.ExitOnError)
 	offline := fs.Bool("offline", false, "Ollama-only, patient, streams progress to stdout")
-	_ = fs.Bool("of", false, "alias for --offline")
+	offlineShort := fs.Bool("of", false, "alias for --offline")
 	_ = fs.Parse(args)
+	*offline = *offline || *offlineShort
 
 	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if query == "" {
@@ -215,11 +217,16 @@ func cmdAsk(args []string) {
 	fmt.Printf("[%s] %s\n", backend, text)
 }
 
+// preview is the last n bytes of s, starting on a whole character.
 func preview(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[len(s)-n:]
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }
 
 func stripThinkingCLI(s string) string {

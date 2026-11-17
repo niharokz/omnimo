@@ -36,5 +36,8 @@ func (b *Bot) handlePlainText(ctx context.Context, u platform.Update) {
 }
 
 func (b *Bot) handleUnknown(ctx context.Context, u platform.Update) {
+	if !b.isAllowed(u) {
+		return // don't confirm the bot exists to strangers
+	}
 	_, _ = b.adapter.SendMessage(u.ChatID, "Unknown command. Try /help.", nil)
 }

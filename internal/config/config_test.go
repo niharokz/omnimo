@@ -56,3 +56,22 @@ func TestEnvOverridesModels(t *testing.T) {
 		t.Errorf("nicknames = %v", n)
 	}
 }
+
+// Only numeric ids count; usernames and blanks are ignored and reported.
+func TestAllowedUsersNumericOnly(t *testing.T) {
+	t.Setenv("ALLOWED_USERS", "alice, 42 ,@bob,, 7")
+	c, err := Load("/nonexistent/a.yml", "/nonexistent/b.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.AllowedUsers()
+	if len(got) != 2 || !got["42"] || !got["7"] {
+		t.Errorf("AllowedUsers = %v", got)
+	}
+	if ig := c.IgnoredAllowedEntries(); len(ig) != 2 {
+		t.Errorf("IgnoredAllowedEntries = %v", ig)
+	}
+	if c.OnlineAutoFallback() {
+		t.Error("online fallback must be off unless switched on")
+	}
+}
