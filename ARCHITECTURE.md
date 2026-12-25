@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.0.2)
+# omnimo — architecture (v1.1.0)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.
@@ -17,7 +17,7 @@ One Go binary (`omnimo`) with subcommands, run as a container next to Ollama:
 | `omnimo models list\|pull\|rm\|update` | see and manage Ollama models |
 | `omnimo persona show\|path\|reset` | see and manage the personality files |
 | `omnimo health` | PASS/FAIL check of Ollama, Trove, outbox, events |
-| `omnimo version` | prints `1.0.2` (`internal/version`) |
+| `omnimo version` | prints `1.1.0` (`internal/version`) |
 
 Responsibilities: talk to the user on Telegram (`/nimo`, `/note`, `/event`,
 `/done`, `/download`, `/stats`), answer with a local Ollama model (online
@@ -45,12 +45,14 @@ the separate **Trove** downloader.
 | `NIMO_ONLINE_API_KEY` | if online AI used | `config.OnlineAPIKey` | DeepSeek key |
 | `ALLOWED_USERS` | yes | `config.AllowedUsers` | numeric Telegram user ids only, comma-separated (merged with the YAML list); usernames are ignored |
 | `NOTIFY_CHAT_ID` | for outbox | `config.NotifyChatID` | chat id that receives outbox messages |
+| `RELAY_APPROVE_DIR` | no | compose only | host folder shared with relay for deploy approvals; its `offers` is mounted read-only, its `answers` writable, at `/approve`. Default: `relay-approve` in `DATA_PATH` |
 | `OMNIMO_USER_NAME` | no (`friend`) | `config.UserName` | fills `{{user}}` in persona files |
 | `OMNIMO_USER_NICKNAMES` | no | `config.PersonaNicknames` | comma list Nimo may use |
 | `OLLAMA_MODEL_FAST`, `OLLAMA_MODEL_DEEP` | no | `config.ModelFast/ModelDeep` | override `ai.ollama.models.*` |
 | `OLLAMA_MEM_LIMIT_GB` | no (12) | compose + `config.OllamaMemLimitGB` | RAM cap for the ollama container and the auto-pull guard |
 | `OLLAMA_CPUS`, `OLLAMA_NUM_THREADS` | no | compose (ollama service) | CPU limits |
 | `OMNIMO_DATA_DIR` | fixed `/data` | `config.DataDir` | set by compose; container-internal, not a user setting |
+| `OMNIMO_APPROVE_DIR` | fixed `/approve` | `config.ApproveDir` | container-internal; not set by compose |
 | `NIMO_CONFIG`, `OMNIMO_CONFIG` | fixed | `config.ResolveConfigPaths` | set by compose to `/app/config/*.yml` |
 
 `docker-compose.yml` passes **only** these into the omnimo container through
@@ -119,6 +121,7 @@ internal/
   events/                  event.md CRUD, shared schema, flock, pending confirmations
   filelock/                tiny flock(2) wrapper (copyable into Kronos/Natlas)
   outbox/                  outbox folder -> Telegram delivery; Write() for producers
+  approve/                 relay's deploy offers -> Telegram, the owner's tap -> answer file; no AI
   trove/                   client for the Trove downloader API
   stats/                   host health report for /stats
   bot/                     one file per command; the only package that knows every piece
@@ -127,7 +130,8 @@ config/                    nimo.yml, omnimo.yml (behaviour, committed)
 ```
 
 Dependency direction: `bot` depends on everything; `brain` on `ai` + providers;
-`outbox` on `brain`, `persona`, `ai`, `config`, `platform`; `persona` on `config`
+`outbox` on `brain`, `persona`, `ai`, `config`, `platform`; `approve` on `config` and
+`platform` only (a test forbids more); `persona` on `config`
 + `events`; `events` on `filelock`; `trove` and `ai` on nothing in the repo. No
 import cycles.
 
@@ -428,6 +432,51 @@ Replaces the old `tel.sh` push script:
 at a newline near the boundary, and sends them in order — this applies to
 every command's replies, not just the outbox.
 
+## Deploy approvals (`internal/approve/`)
+
+relay (a separate program on the host) offers tested versions of apps; Omnimo
+shows them and passes the tap on. **relay decides, checks and deploys.** Omnimo
+has no Docker access, no relay files and no deploy command, and knows nothing
+about commits. **relay is coded against this section** (its ARCHITECTURE.md §14):
+keep both exact.
+
+**Folder** (`RELAY_APPROVE_DIR` on the host, `/approve` in the container; outside
+`/data`, because that is synced):
+
+| Path | Written by | Content |
+|---|---|---|
+| `offers/<id>/offer` | relay | lines `v=1`, `kind=notice\|offer\|confirm`, `code=` (32 hex digits, empty for a notice), `expires=` (unix time) |
+| `offers/<id>/text` | relay | the message, sent exactly as given (plain text, no Markdown) |
+| `offers/<id>/changes.txt` | relay | optional: sent as a file **before** the text, so buttons never appear without it |
+| `answers/<id>.sent` | Omnimo | delivered; holds the id of the message with the buttons (empty for a notice) |
+| `answers/<id>.answer` | Omnimo | exactly `id=<id>`, `code=<code>`, `answer=deploy\|cancel`, one per line |
+
+`<id>` is 19 digits (nanoseconds), so names sort by time. Everything appears by
+rename; dotfiles are ignored. relay removes offers and answers; Omnimo removes
+`.sent` when its offer is gone, and takes the buttons off that message.
+
+**Sending**: one goroutine from `Bot.Start`, every `outbox.poll_seconds`. Oldest
+first, stops at the first failure and tries again after 30 s. If `answers` cannot
+be written, nothing is sent. `offer` has the buttons Deploy and Cancel, `confirm`
+(relay's second question) has "Yes, deploy" and Cancel.
+
+**A tap** (`rl:<id>:<d|c>:<code>`) is looked at first in `bot.handleCallback`, by
+`Courier.Tap`, and reaches nothing else. It counts only when the user id is
+`NOTIFY_CHAT_ID`, that id is in `ALLOWED_USERS`, the chat is the private chat with
+that user, the offer is there and not expired, its code is the one in the button,
+and it was not answered yet. relay checks the code, the time and the commit again.
+
+**The AI has no way in**: `approve` imports neither `ai`, `brain`, `persona` nor
+`bot`; offers are not in `/data`, are not added to memory or context; a typed text
+is never an answer; the code of an offer is never logged.
+
+**Off** (Omnimo works as before, the reason is logged at the start): no folder,
+`NOTIFY_CHAT_ID` is not a user id (a group's is negative) or not in
+`ALLOWED_USERS`, or a platform other than Telegram.
+
+Tests: `internal/approve/approve_test.go`, and the whole bot against a pretend
+Telegram server in `internal/platform/adapters/telegram/approve_test.go`.
+
 ## Shared events file (`internal/events/`)
 
 Since the Kronos/Natlas-v2 cutover, `<data>/event.md` (container `/data/event.md`, host
@@ -556,6 +605,7 @@ taking the whole `omnimo` process down.
 | `/event --list/--add/--edit/--close/--done/--delete/--confirm/--cancel` | `/e` | `bot.handleEvent` (`event.go`) |
 | `/done [id or title]` | — | `bot.handleDone` (`done.go`) (+ `done:<id>` callback) |
 | `/download [<link(s)>] [--audio\|-a] [--history]` | `/d` | `bot.handleDownload` (`download.go`) (+ `dl:<action>:<id>` callback) |
+| Deploy / Cancel buttons | — | `approve.Courier.Tap` (`rl:<id>:<d\|c>:<code>` callback) |
 | `/stats` | — | `bot.handleStats` (`stats.go`) |
 | plain text | — | `bot.handlePlainText` (`plaintext.go`, regex routing → nimo/note) |
 
@@ -589,6 +639,7 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/ai/providers/deepseek/deepseek.go`: Client New Client.Name chatMessage Client.Ask Client.doRequest BalanceInfo Balance Client.GetBalance
 - `internal/ai/providers/ollama/ensure.go`: EnsureResult EnsureModels estimateSizeGB
 - `internal/ai/providers/ollama/ollama.go`: Client New Client.Name Client.modelFor Client.Ask Client.AskStream chatMessage chatRequest chatStreamChunk Client.chat ModelInfo Client.ListModels PullProgress Client.Pull Client.Delete
+- `internal/approve/approve.go`: Chat Courier New newCourier Courier.Start Courier.owner offer offer.hasButtons offer.isLate Courier.load readSmall Courier.pass Courier.sentFile Courier.show Courier.tidy Owns Courier.Tap Courier.tap writeAnswer
 - `internal/bot/bot.go`: Bot New Bot.Start Bot.recoverUpdate Bot.recoverCallback Bot.isAllowed Bot.deny Bot.handleCallback
 - `internal/bot/done.go`: Bot.handleDone
 - `internal/bot/download.go`: Bot.handleDownload splitDownloadFlags duplicateLine Bot.listDownloads Bot.renderOpenList Bot.listHistory Bot.handleDownloadCallback statusLine jobTitle truncateRunes formatBytes formatSpeed formatETA jobButtons
@@ -601,7 +652,7 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/bot/start.go`: Bot.handleStart Bot.handleHelp
 - `internal/bot/stats.go`: Bot.handleStats Bot.deepseekUsageLine
 - `internal/brain/brain.go`: Brain New Brain.onlineProvider Brain.Ask Brain.askOnline Brain.AskStream Mode
-- `internal/config/config.go`: Config Load ResolveConfigPaths Config.Reload loadInto Config.Get Config.getString Config.getBool Config.getInt Config.getFloat Config.getAnySlice envString splitList Config.TelegramBotToken Config.OnlineAPIKey Config.allowedEntries isNumericID Config.AllowedUsers Config.IgnoredAllowedEntries Config.Validate Config.PlatformActive Config.OllamaHost Config.ModelFast Config.ModelDeep Config.InteractiveTimeoutSeconds Config.BackgroundTimeoutSeconds Config.OllamaEditIntervalSeconds Config.OllamaAutoPull Config.OllamaMemLimitGB Config.OnlineEnabled Config.OnlineAutoFallback Config.OnlineProvider Config.OnlineBaseURL Config.OnlineTemperature Config.OnlineModelFast Config.OnlineModelDeep Config.BackendEmoji Config.NimoCooldownSeconds Config.NimoOfflineCooldownSeconds Config.UserName Config.PersonaNicknames Config.DataDir Config.dataPath Config.EventsFile Config.PendingFile Config.NoteFile Config.NotesDir Config.LTMFile Config.OutboxDir Config.PersonaDir Config.NimoPersonaFile Config.OmnimoVoiceFile Config.ContextFiles Config.ContextKeywords Config.ContextMaxChars Config.EventDefault Config.PendingTTLSeconds Config.TroveURL Config.TroveTimeoutSeconds Config.TroveToken Config.ReactionNimoAck Config.ReactionNote Config.ReactionDownloadAck Config.ReactionEvent Config.ReactionStatsAck RoutingRule Config.MessageRouting Config.OutboxPollSeconds Config.OutboxMaxAgeHours Config.NotifyChatID Config.BriefingPrompt
+- `internal/config/config.go`: Config Load ResolveConfigPaths Config.Reload loadInto Config.Get Config.getString Config.getBool Config.getInt Config.getFloat Config.getAnySlice envString splitList Config.TelegramBotToken Config.OnlineAPIKey Config.allowedEntries isNumericID Config.AllowedUsers Config.IgnoredAllowedEntries Config.Validate Config.PlatformActive Config.OllamaHost Config.ModelFast Config.ModelDeep Config.InteractiveTimeoutSeconds Config.BackgroundTimeoutSeconds Config.OllamaEditIntervalSeconds Config.OllamaAutoPull Config.OllamaMemLimitGB Config.OnlineEnabled Config.OnlineAutoFallback Config.OnlineProvider Config.OnlineBaseURL Config.OnlineTemperature Config.OnlineModelFast Config.OnlineModelDeep Config.BackendEmoji Config.NimoCooldownSeconds Config.NimoOfflineCooldownSeconds Config.UserName Config.PersonaNicknames Config.DataDir Config.ApproveDir Config.dataPath Config.EventsFile Config.PendingFile Config.NoteFile Config.NotesDir Config.LTMFile Config.OutboxDir Config.PersonaDir Config.NimoPersonaFile Config.OmnimoVoiceFile Config.ContextFiles Config.ContextKeywords Config.ContextMaxChars Config.EventDefault Config.PendingTTLSeconds Config.TroveURL Config.TroveTimeoutSeconds Config.TroveToken Config.ReactionNimoAck Config.ReactionNote Config.ReactionDownloadAck Config.ReactionEvent Config.ReactionStatsAck RoutingRule Config.MessageRouting Config.OutboxPollSeconds Config.OutboxMaxAgeHours Config.NotifyChatID Config.BriefingPrompt
 - `internal/events/events.go`: sanitizeID SlugID cleanStatus normalizeFrequency normalizePriority Event Data Store NewStore fileFormat BusyError BusyError.Error Store.busyError Store.withLock Store.Load Store.LoadOrEmpty Store.write Store.ListActiveText Store.Append Store.HasActive Store.Close Store.CloseExact Store.closeMatch Store.Edit Store.FormatPreview PendingIntent Store.LoadPending Store.SavePending Store.SetPending Store.PopPending
 - `internal/filelock/filelock.go`: Lock
 - `internal/outbox/outbox.go`: Message Write Sender Processor New Processor.Start Processor.loop Processor.ProcessOnce Processor.processOnce Processor.processFileSafe Processor.processFile Processor.finish Processor.wasDelivered Processor.setDelivered Processor.commentarySafe Processor.sendBriefingCommentary Processor.send Processor.moveToFailed Processor.recentlyFailed Processor.markFailed Processor.clearFailure stripThinking
@@ -611,7 +662,7 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/platform/adapter.go`: Button Keyboard Message Callback Update CommandHandlers Adapter ErrNotImplemented ErrNotImplemented.Error
 - `internal/platform/adapters/discord/discord.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
 - `internal/platform/adapters/line/line.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
-- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.redact Adapter.redactErr safeLogger safeLogger.Println safeLogger.Printf Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage Adapter.AnswerCallback Adapter.SetReaction
+- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.redact Adapter.redactErr safeLogger safeLogger.Println safeLogger.Printf Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage Adapter.SendDocument Adapter.RemoveKeyboard Adapter.AnswerCallback Adapter.SetReaction
 - `internal/stats/stats.go`: Report Collect readMemInfo readLoadAvg readUptime readTemp diskUsage Report.Format formatDuration
 - `internal/trove/trove.go`: Job AddRequest AddResult APIError APIError.Error IsUnauthorized IsConflict IsNotFound hasStatus Client New Client.String Client.BaseURL Client.Add Client.List Client.Action Client.Delete Client.Health Client.do
 - `internal/version/version.go`: —

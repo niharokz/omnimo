@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.0
+
+Deploy approvals: when relay (the build and deploy tool on the host) has a tested new version of
+an app, Omnimo shows it with **Deploy** and **Cancel** and passes the tap back.
+
+- **Omnimo only shows and passes on.** relay writes the text, decides, checks everything again and
+  deploys. Omnimo gets two folders and nothing else: `offers` (read-only) and `answers`. No Docker
+  access, no relay files, no deploy command.
+- **Separate from the AI.** The buttons are handled in plain code (`internal/approve`) before every
+  other button; the AI cannot create, see or answer an approval, and a typed text never counts.
+- **Only you, only in your private chat.** `NOTIFY_CHAT_ID` must be your own user id and be in
+  `ALLOWED_USERS`. Other allowed users, groups and old or used buttons are refused.
+- relay's text is sent exactly as given; the full diff comes as a file before the buttons. When
+  Telegram is not reachable, messages wait and are sent once, in order.
+- New optional setting `RELAY_APPROVE_DIR`, the folder shared with relay. Without the folder
+  Omnimo works as before.
+
 ## 1.0.2
 
 Security and reliability pass. **Before upgrading:** `ALLOWED_USERS` must hold your numeric

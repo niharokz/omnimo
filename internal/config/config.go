@@ -10,6 +10,7 @@
 //	Identity:  ALLOWED_USERS (numeric ids only), NOTIFY_CHAT_ID, OMNIMO_USER_NAME, OMNIMO_USER_NICKNAMES
 //	Models:    OLLAMA_MODEL_FAST, OLLAMA_MODEL_DEEP, OLLAMA_MEM_LIMIT_GB (override YAML)
 //	Layout:    OMNIMO_DATA_DIR (container-internal data dir, default /data),
+//	           OMNIMO_APPROVE_DIR (deploy approvals, default /approve),
 //	           NIMO_CONFIG, OMNIMO_CONFIG (config file locations)
 //
 // Every data file lives under DataDir(); there are no per-file path keys.
@@ -382,6 +383,10 @@ func (c *Config) PersonaNicknames() []string {
 
 // DataDir is the container-internal data directory.
 func (c *Config) DataDir() string { return envString("OMNIMO_DATA_DIR", "/data") }
+
+// ApproveDir is the container-internal folder shared with relay (see
+// internal/approve). Outside the data directory, which is synced.
+func (c *Config) ApproveDir() string { return envString("OMNIMO_APPROVE_DIR", "/approve") }
 
 func (c *Config) dataPath(parts ...string) string {
 	return filepath.Join(append([]string{c.DataDir()}, parts...)...)

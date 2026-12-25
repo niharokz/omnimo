@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"gitlab.com/niharokz/omnimo/internal/approve"
 	"gitlab.com/niharokz/omnimo/internal/brain"
 	"gitlab.com/niharokz/omnimo/internal/config"
 	"gitlab.com/niharokz/omnimo/internal/events"
@@ -37,6 +38,7 @@ type Bot struct {
 	voice   *persona.Voice // the bot's own fixed messages (persona/omnimo.md)
 	trove   *trove.Client  // /download is a front-end for Trove; Omnimo downloads nothing itself
 	outbox  *outbox.Processor
+	approve *approve.Courier // relay's deploy offers and the taps on them; nil if the platform has none
 	adapter platform.Adapter
 
 	// Per-user cooldown tracking for /nimo and /nimo --offline (§6b) — kept
@@ -63,6 +65,7 @@ func New(cfg *config.Config, br *brain.Brain, adapter platform.Adapter) *Bot {
 	b.trove = trove.New(cfg.TroveURL(), cfg.TroveToken(),
 		time.Duration(cfg.TroveTimeoutSeconds())*time.Second)
 	b.outbox = outbox.New(cfg, adapter, br, p)
+	b.approve = approve.New(cfg, adapter)
 	return b
 }
 
@@ -77,6 +80,7 @@ func (b *Bot) Start(ctx context.Context) error {
 	log.Printf("bot: /download goes through Trove at %s", b.trove.BaseURL())
 
 	b.outbox.Start(ctx)
+	b.approve.Start(ctx)
 
 	return b.adapter.Start(ctx, platform.CommandHandlers{
 		OnStart:     b.recoverUpdate(b.handleStart),
@@ -137,9 +141,14 @@ func (b *Bot) deny(u platform.Update) {
 	_, _ = b.adapter.SendMessage(u.ChatID, b.voice.Text("denied", nil), nil)
 }
 
-// ── Callback queries: done:<id>, dl:<action>:<id> ───────────────────────
+// ── Callback queries: rl:… (approvals), done:<id>, dl:<action>:<id> ─────
 
 func (b *Bot) handleCallback(ctx context.Context, cb platform.Callback) {
+	// Deploy approvals first and on their own: stricter checks, no AI.
+	if approve.Owns(cb.Data) {
+		b.approve.Tap(cb)
+		return
+	}
 	defer func() { _ = b.adapter.AnswerCallback(cb.CallbackID, "") }()
 
 	if cb.UserID == "" || !b.cfg.AllowedUsers()[cb.UserID] {

@@ -23,9 +23,10 @@ import (
 )
 
 type Adapter struct {
-	token string
-	bot   *tgbotapi.BotAPI
-	http  *http.Client
+	token    string
+	endpoint string // of the Bot API; tests use a pretend one
+	bot      *tgbotapi.BotAPI
+	http     *http.Client
 }
 
 // Timeouts: long-poll is 30s, so 90s never cuts a healthy getUpdates.
@@ -36,7 +37,7 @@ const (
 )
 
 func New(token string) *Adapter {
-	return &Adapter{token: token, http: &http.Client{Timeout: reactionTimeout}}
+	return &Adapter{token: token, endpoint: tgbotapi.APIEndpoint, http: &http.Client{Timeout: reactionTimeout}}
 }
 
 // redact removes the bot token from any text (Telegram URLs embed it).
@@ -64,7 +65,7 @@ func (a *Adapter) Name() string { return "telegram" }
 
 func (a *Adapter) Start(ctx context.Context, handlers platform.CommandHandlers) error {
 	_ = tgbotapi.SetLogger(safeLogger{a})
-	bot, err := tgbotapi.NewBotAPIWithClient(a.token, tgbotapi.APIEndpoint, &http.Client{Timeout: apiTimeout})
+	bot, err := tgbotapi.NewBotAPIWithClient(a.token, a.endpoint, &http.Client{Timeout: apiTimeout})
 	if err != nil {
 		return a.redactErr("telegram: connecting", err)
 	}
@@ -106,7 +107,9 @@ func (a *Adapter) dispatch(ctx context.Context, upd tgbotapi.Update, h platform.
 		}
 		chatID := int64(0)
 		messageID := 0
-		if cq.Message != nil {
+		private := false
+		if cq.Message != nil && cq.Message.Chat != nil {
+			private = cq.Message.Chat.IsPrivate()
 			chatID = cq.Message.Chat.ID
 			messageID = cq.Message.MessageID
 		}
@@ -117,6 +120,7 @@ func (a *Adapter) dispatch(ctx context.Context, upd tgbotapi.Update, h platform.
 				UserID:     strconv.FormatInt(cq.From.ID, 10),
 				Username:   cq.From.UserName,
 				Data:       cq.Data,
+				Private:    private,
 				CallbackID: cq.ID,
 			})
 		}
@@ -278,6 +282,26 @@ func (a *Adapter) EditMessage(chatID, messageID, text string, kb *platform.Keybo
 		return err
 	}
 	return nil // "not modified" is a harmless race during fast progress edits
+}
+
+// SendDocument sends data as a file.
+func (a *Adapter) SendDocument(chatID, name string, data []byte) error {
+	doc := tgbotapi.NewDocument(chatIDFrom(chatID), tgbotapi.FileBytes{Name: name, Bytes: data})
+	if _, err := a.bot.Send(doc); err != nil {
+		return a.redactErr("telegram: send file", err)
+	}
+	return nil
+}
+
+// RemoveKeyboard takes the buttons off a message and leaves its text alone.
+func (a *Adapter) RemoveKeyboard(chatID, messageID string) error {
+	msgID, _ := strconv.Atoi(messageID)
+	none := tgbotapi.InlineKeyboardMarkup{InlineKeyboard: [][]tgbotapi.InlineKeyboardButton{}}
+	_, err := a.bot.Request(tgbotapi.NewEditMessageReplyMarkup(chatIDFrom(chatID), msgID, none))
+	if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+		return a.redactErr("telegram: remove buttons", err)
+	}
+	return nil
 }
 
 func (a *Adapter) AnswerCallback(callbackID, text string) error {

@@ -10,6 +10,7 @@
 pending.json
 event.md
 /outbox/
+/relay-approve/
 
 # Build output, logs, test artifacts
 /bin/

@@ -1,0 +1,379 @@
+// Package approve shows relay's deploy offers in Telegram and passes the
+// owner's tap back to relay. relay (a separate program on the host) decides
+// and deploys; this package only sends relay's text exactly as given, and
+// writes one small answer file per tap.
+//
+// It is plain code on purpose: it imports no AI package, and the AI has no
+// way in. An approval is a button tap, checked here, before any other
+// callback is looked at (bot.handleCallback). See ARCHITECTURE.md,
+// "Deploy approvals", for the folder contract; relay is coded against it.
+package approve
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"gitlab.com/niharokz/omnimo/internal/config"
+	"gitlab.com/niharokz/omnimo/internal/platform"
+)
+
+const (
+	prefix     = "rl:" // callback data: rl:<id>:<d|c>:<code>, 57 of Telegram's 64 bytes
+	maxText    = 64 << 10
+	maxChanges = 20 << 20
+	retryAfter = 30 * time.Second // after Telegram did not take a message
+)
+
+var (
+	idRe   = regexp.MustCompile(`^[0-9]{19}$`)
+	codeRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	dataRe = regexp.MustCompile(`^rl:([0-9]{19}):([dc]):([0-9a-f]{32})$`)
+)
+
+// Chat is what this package needs of a platform; only Telegram has it.
+type Chat interface {
+	SendMessage(chatID, text string, kb *platform.Keyboard) (platform.Message, error)
+	SendDocument(chatID, name string, data []byte) error
+	RemoveKeyboard(chatID, messageID string) error
+	AnswerCallback(callbackID, text string) error
+}
+
+// Courier carries offers to the chat and taps back.
+type Courier struct {
+	cfg             *config.Config
+	chat            Chat
+	offers, answers string
+
+	mu        sync.Mutex      // one tap or one pass at a time
+	shown     map[string]bool // sent by this process, even if the note of it could not be kept
+	fileSent  map[string]bool // changes.txt went out, the text did not yet
+	answered  map[string]bool
+	complain  map[string]bool // broken offers, logged once
+	waitUntil time.Time
+}
+
+// New returns nil when the platform cannot show approvals.
+func New(cfg *config.Config, adapter platform.Adapter) *Courier {
+	chat, ok := adapter.(Chat)
+	if !ok {
+		return nil
+	}
+	return newCourier(cfg, chat)
+}
+
+func newCourier(cfg *config.Config, chat Chat) *Courier {
+	dir := cfg.ApproveDir()
+	return &Courier{
+		cfg: cfg, chat: chat,
+		offers: filepath.Join(dir, "offers"), answers: filepath.Join(dir, "answers"),
+		shown: map[string]bool{}, fileSent: map[string]bool{}, answered: map[string]bool{}, complain: map[string]bool{},
+	}
+}
+
+// Start polls the offers folder until ctx ends. Without the folder, or
+// without a private chat to send to, it does nothing.
+func (c *Courier) Start(ctx context.Context) {
+	if c == nil {
+		return
+	}
+	if _, err := os.ReadDir(c.offers); err != nil {
+		log.Printf("approve: off, no folder %s", c.offers)
+		return
+	}
+	if c.owner() == "" {
+		log.Printf("approve: off, NOTIFY_CHAT_ID must be your own user id (a private chat) and in ALLOWED_USERS")
+		return
+	}
+	log.Printf("approve: on, deploy offers from %s", c.offers)
+	go func() {
+		t := time.NewTicker(time.Duration(max(c.cfg.OutboxPollSeconds(), 1)) * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				c.pass()
+			}
+		}
+	}()
+}
+
+// owner is the one person who may see and answer offers: NOTIFY_CHAT_ID when
+// it is a user id (a group's id is negative) that may use the bot at all.
+func (c *Courier) owner() string {
+	id := strings.TrimSpace(c.cfg.NotifyChatID())
+	if n, err := strconv.ParseInt(id, 10, 64); err != nil || n <= 0 || !c.cfg.AllowedUsers()[id] {
+		return ""
+	}
+	return id
+}
+
+// ── relay → chat ─────────────────────────────────────────────────────────
+
+type offer struct {
+	kind    string // notice (no buttons) | offer | confirm
+	code    string
+	expires time.Time
+	text    string
+	changes []byte // changes.txt, or nil
+}
+
+func (o offer) hasButtons() bool { return o.kind != "notice" }
+func (o offer) isLate() bool     { return !time.Now().Before(o.expires) }
+
+func (c *Courier) load(id string) (offer, error) {
+	var o offer
+	dir := filepath.Join(c.offers, id)
+	head, err := readSmall(filepath.Join(dir, "offer"), 1024)
+	if err != nil {
+		return o, err
+	}
+	kv := map[string]string{}
+	for _, line := range strings.Split(string(head), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			kv[k] = v
+		}
+	}
+	sec, err := strconv.ParseInt(kv["expires"], 10, 64)
+	o.kind, o.code, o.expires = kv["kind"], kv["code"], time.Unix(sec, 0)
+	switch {
+	case kv["v"] != "1" || err != nil:
+		return o, errors.New("not an offer of version 1")
+	case o.kind != "notice" && o.kind != "offer" && o.kind != "confirm":
+		return o, fmt.Errorf("unknown kind %q", o.kind)
+	case o.hasButtons() && !codeRe.MatchString(o.code):
+		return o, errors.New("no code")
+	}
+	text, err := readSmall(filepath.Join(dir, "text"), maxText)
+	if err != nil {
+		return o, err
+	}
+	if o.text = string(text); strings.TrimSpace(o.text) == "" {
+		return o, errors.New("no text")
+	}
+	o.changes, err = readSmall(filepath.Join(dir, "changes.txt"), maxChanges)
+	if err != nil && !os.IsNotExist(err) {
+		return o, err // never show buttons without the file that belongs to them
+	}
+	return o, nil
+}
+
+func readSmall(path string, limit int64) ([]byte, error) {
+	if st, err := os.Lstat(path); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is no plain file", filepath.Base(path))
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		err = fmt.Errorf("%s is too large", filepath.Base(path))
+	}
+	return data, err
+}
+
+// pass sends what is new, oldest first, and takes the buttons off messages
+// whose offer is gone.
+func (c *Courier) pass() {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("approve: panic: %v\n%s", r, debug.Stack())
+		}
+	}()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	to := c.owner()
+	entries, err := os.ReadDir(c.offers) // sorted by name, so by time
+	if err != nil || to == "" || time.Now().Before(c.waitUntil) {
+		return
+	}
+	there := map[string]bool{}
+	for _, e := range entries {
+		id := e.Name()
+		if !idRe.MatchString(id) {
+			continue
+		}
+		there[id] = true
+		if _, err := os.Lstat(c.sentFile(id)); err == nil || c.shown[id] {
+			continue
+		}
+		o, err := c.load(id)
+		if err != nil {
+			if !c.complain[id] && !os.IsNotExist(err) { // gone in the meantime: fine
+				c.complain[id] = true
+				log.Printf("approve: %s is not shown: %v", id, err)
+			}
+			continue
+		}
+		if o.isLate() {
+			continue
+		}
+		if err := c.show(to, id, o); err != nil {
+			log.Printf("approve: %s was not sent, trying again later: %v", id, err)
+			c.waitUntil = time.Now().Add(retryAfter)
+			return
+		}
+	}
+	c.tidy(to, there)
+}
+
+func (c *Courier) sentFile(id string) string { return filepath.Join(c.answers, id+".sent") }
+
+// show sends one offer. The file comes first: buttons never appear without it.
+func (c *Courier) show(to, id string, o offer) error {
+	// If nothing can be written there, a tap could not be passed on either.
+	note, err := os.CreateTemp(c.answers, ".sent-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(note.Name()) // after the rename there is nothing left to remove
+	defer note.Close()
+
+	if o.changes != nil && !c.fileSent[id] {
+		if err := c.chat.SendDocument(to, "changes.txt", o.changes); err != nil {
+			return err
+		}
+		c.fileSent[id] = true
+	}
+	var kb *platform.Keyboard
+	if o.hasButtons() {
+		label := "Deploy"
+		if o.kind == "confirm" {
+			label = "Yes, deploy"
+		}
+		kb = &platform.Keyboard{Rows: [][]platform.Button{{
+			{Label: label, CallbackData: prefix + id + ":d:" + o.code},
+			{Label: "Cancel", CallbackData: prefix + id + ":c:" + o.code},
+		}}}
+	}
+	msg, err := c.chat.SendMessage(to, o.text, kb)
+	if err != nil {
+		return err
+	}
+	c.shown[id] = true
+	delete(c.fileSent, id)
+	log.Printf("approve: sent %s (%s)", id, o.kind)
+	if kb != nil {
+		_, err = note.WriteString(msg.MessageID)
+	}
+	if err == nil {
+		err = os.Rename(note.Name(), c.sentFile(id))
+	}
+	if err != nil {
+		log.Printf("approve: %s was sent, but that could not be noted: %v", id, err)
+	}
+	return nil
+}
+
+func (c *Courier) tidy(to string, there map[string]bool) {
+	entries, _ := os.ReadDir(c.answers)
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".sent")
+		if !ok || !idRe.MatchString(id) || there[id] {
+			continue
+		}
+		if data, err := readSmall(c.sentFile(id), 32); err == nil && len(data) > 0 && !c.answered[id] {
+			if err := c.chat.RemoveKeyboard(to, string(data)); err != nil {
+				log.Printf("approve: the buttons of %s stay, they do nothing: %v", id, err)
+			}
+		}
+		_ = os.Remove(c.sentFile(id))
+	}
+	for _, m := range []map[string]bool{c.shown, c.fileSent, c.answered, c.complain} {
+		for id := range m {
+			if !there[id] {
+				delete(m, id)
+			}
+		}
+	}
+}
+
+// ── chat → relay ─────────────────────────────────────────────────────────
+
+// Owns reports whether a tap is on one of these buttons.
+func Owns(data string) bool { return strings.HasPrefix(data, prefix) }
+
+// Tap handles a tap on a button that Owns said yes to.
+func (c *Courier) Tap(cb platform.Callback) {
+	if c == nil {
+		return
+	}
+	if err := c.chat.AnswerCallback(cb.CallbackID, c.tap(cb)); err != nil {
+		log.Printf("approve: %v", err)
+	}
+}
+
+// tap returns the short text to show. relay checks all of this again.
+func (c *Courier) tap(cb platform.Callback) string {
+	me := c.owner()
+	if me == "" || cb.UserID != me || cb.ChatID != me || !cb.Private {
+		log.Printf("approve: refused a tap of user id=%s in chat %s", cb.UserID, cb.ChatID)
+		return "Not allowed."
+	}
+	m := dataRe.FindStringSubmatch(cb.Data)
+	if m == nil {
+		return "Not a valid button."
+	}
+	id, answer, word := m[1], "deploy", "Deploy"
+	if m[2] == "c" {
+		answer, word = "cancel", "Cancel"
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	file := filepath.Join(c.answers, id+".answer")
+	if _, err := os.Lstat(file); err == nil || c.answered[id] {
+		return "Already answered."
+	}
+	o, err := c.load(id)
+	if err != nil || !o.hasButtons() || o.isLate() || subtle.ConstantTimeCompare([]byte(o.code), []byte(m[3])) != 1 {
+		_ = c.chat.RemoveKeyboard(cb.ChatID, cb.MessageID)
+		return "This offer is no longer valid."
+	}
+	if err := writeAnswer(file, fmt.Sprintf("id=%s\ncode=%s\nanswer=%s\n", id, o.code, answer)); err != nil {
+		log.Printf("approve: the answer to %s could not be written: %v", id, err)
+		return "Could not pass it on. Nothing was done. See Omnimo's log."
+	}
+	c.answered[id] = true
+	log.Printf("approve: %s: %s", id, answer)
+	if err := c.chat.RemoveKeyboard(cb.ChatID, cb.MessageID); err != nil {
+		log.Printf("approve: %v", err)
+	}
+	return "Passed on to relay: " + word
+}
+
+// writeAnswer makes the file complete at once, by rename.
+func writeAnswer(path, text string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".answer-*") // mode 0600
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
+}

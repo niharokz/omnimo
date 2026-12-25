@@ -36,6 +36,7 @@ type Callback struct {
 	UserID     string
 	Username   string
 	Data       string
+	Private    bool   // tapped in a private chat, not in a group
 	CallbackID string // platform-specific id needed to ack the tap (e.g. Telegram's callback_query_id)
 }
 

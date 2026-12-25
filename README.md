@@ -20,6 +20,8 @@ map of files, settings and data. Release notes: [CHANGELOG.md](CHANGELOG.md).
 - **`/stats`** — host health (+ DeepSeek balance if configured).
 - **Outbox** — Omnimo is the only sender of Telegram messages; Kronos, Trove and
   `omnimo notify` drop files in `<data>/outbox` and Omnimo delivers them.
+- **Deploy approvals** (optional) — shows the tested versions that relay offers, with Deploy and
+  Cancel, and passes your tap back. relay decides and deploys; the AI has no part in it.
 - **Editable personality** — two markdown files, live-reloaded (see below).
 - **Models** — `omnimo models list` shows what is installed and what each tier uses.
 
@@ -74,6 +76,22 @@ docker exec -it omnimo /app/omnimo models rm <name>
 Switch a tier: set `OLLAMA_MODEL_FAST` / `OLLAMA_MODEL_DEEP` in `.env`, then
 `docker compose up -d`. The new model is pulled automatically if it fits `OLLAMA_MEM_LIMIT_GB`.
 
+## Deploy approvals (optional)
+
+relay, the build and deploy tool on the host, can ask on Telegram before it puts a new version of
+an app live. Omnimo is only the messenger.
+
+1. In relay: `./build.sh approve on`. It makes the shared folder (`RELAY_APPROVE_DIR`, by default
+   `relay-approve` in `DATA_PATH`), readable only by you. Do this **before** Omnimo starts with
+   1.1.0, or Docker makes the folder as root and relay refuses it.
+2. In `.env`: `NOTIFY_CHAT_ID` is your own user id, which is also in `ALLOWED_USERS`;
+   `PUID` is the user that runs relay; `RELAY_APPROVE_DIR` only if relay has it too.
+3. `docker compose up -d --build`, then in relay `./build.sh approve test`: a test message with
+   both buttons, and nothing behind it.
+
+`docker compose logs omnimo` says `approve: on` or why it is off. How it works:
+[ARCHITECTURE.md](ARCHITECTURE.md#deploy-approvals-internalapprove).
+
 ## Commands
 
 ```
@@ -97,6 +115,8 @@ go vet ./... && go test -race ./...
 - `.env` is git-ignored and excluded from the Docker build context; never commit it.
 - Only the numeric Telegram user ids in `ALLOWED_USERS` can use the bot (usernames are ignored).
 - The Telegram and Trove tokens are never logged.
+- Deploy approvals: only your own id in your private chat; Omnimo sees offers read-only, writes
+  answers, and has no Docker access. relay treats every answer as untrusted and checks it again.
 - The container runs as `PUID:PGID` (not root), read-only, with all capabilities dropped.
 - Nothing is sent to an online AI unless you switch it on in `config/nimo.yml`.
 - Rotate any token that was ever committed — git history keeps it.

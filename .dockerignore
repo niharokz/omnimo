@@ -6,3 +6,4 @@
 *.log
 bin/
 patch/
+relay-approve/

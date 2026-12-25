@@ -66,6 +66,11 @@ services:
       # Kronos and Trove, so it stays where they expect it: ${NOTE_PATH}/data.
       - ${NOTE_PATH:?set NOTE_PATH in .env}/data:/data:rw
       - ./config:/app/config:ro
+      # Deploy approvals (optional): relay writes offers, which Omnimo can only read,
+      # and Omnimo writes answers. Nothing else of relay is visible here, and no
+      # Docker socket. Without relay both folders are simply empty.
+      - ${RELAY_APPROVE_DIR:-${DATA_PATH:-.}/relay-approve}/offers:/approve/offers:ro
+      - ${RELAY_APPROVE_DIR:-${DATA_PATH:-.}/relay-approve}/answers:/approve/answers:rw
     networks:
       - homelab
 
