@@ -19,8 +19,9 @@ import (
 // internal/platform/adapters/telegram/approve_test.go.
 
 type fakeChat struct {
-	log  []string
-	down map[string]bool // methods that fail
+	log    []string
+	silent []bool
+	down   map[string]bool // methods that fail
 }
 
 func (f *fakeChat) do(method, what string) error {
@@ -30,9 +31,11 @@ func (f *fakeChat) do(method, what string) error {
 	f.log = append(f.log, method+" "+what)
 	return nil
 }
-func (f *fakeChat) SendMessage(_, text string, _ *platform.Keyboard) (platform.Message, error) {
+func (f *fakeChat) SendText(_, text string, _ *platform.Keyboard, silent bool) (platform.Message, error) {
+	f.silent = append(f.silent, silent)
 	return platform.Message{MessageID: "5"}, f.do("text", text)
 }
+func (f *fakeChat) EditText(_, id, text string) error           { return f.do("edit", id+" "+text) }
 func (f *fakeChat) SendDocument(_, name string, _ []byte) error { return f.do("file", name) }
 func (f *fakeChat) RemoveKeyboard(_, id string) error           { return f.do("bare", id) }
 func (f *fakeChat) AnswerCallback(string, string) error         { return nil }
@@ -146,14 +149,16 @@ func TestBrokenOffersAreNotShown(t *testing.T) {
 
 // This package must stay out of the AI's reach.
 func TestNoAIImport(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "approve.go", nil, parser.ImportsOnly)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, i := range f.Imports {
-		for _, bad := range []string{"/ai", "/brain", "/persona", "/bot"} {
-			if strings.Contains(i.Path.Value, "omnimo/internal"+bad) {
-				t.Errorf("approve imports %s", i.Path.Value)
+	for _, name := range []string{"approve.go", "report.go"} {
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, i := range f.Imports {
+			for _, bad := range []string{"/ai", "/brain", "/persona", "/bot"} {
+				if strings.Contains(i.Path.Value, "omnimo/internal"+bad) {
+					t.Errorf("%s imports %s", name, i.Path.Value)
+				}
 			}
 		}
 	}

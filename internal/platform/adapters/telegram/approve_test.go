@@ -33,6 +33,8 @@ const (
 
 type call struct {
 	method, chat, text, markup, file string
+	entities, noPreview, silent      string
+	edited                           string // message_id of an edit
 	message                          int
 }
 
@@ -62,7 +64,9 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(up)
 	default:
-		c := call{method: method, chat: r.FormValue("chat_id"), text: r.FormValue("text"), markup: r.FormValue("reply_markup")}
+		c := call{method: method, chat: r.FormValue("chat_id"), text: r.FormValue("text"), markup: r.FormValue("reply_markup"),
+			entities: r.FormValue("entities"), noPreview: r.FormValue("disable_web_page_preview"),
+			silent: r.FormValue("disable_notification"), edited: r.FormValue("message_id")}
 		if file, head, err := r.FormFile("document"); err == nil {
 			data, _ := io.ReadAll(file)
 			c.file = head.Filename + ": " + string(data)
@@ -88,13 +92,20 @@ func (f *fakeTelegram) tap(user, chat int, chatType, data string) {
 	}})
 }
 
-func (f *fakeTelegram) say(text string) {
+func (f *fakeTelegram) say(text string) { f.sayAs(me, me, "private", text) }
+
+func (f *fakeTelegram) sayAs(user, chat int, chatType, text string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.next++
+	entities := []map[string]any{}
+	if strings.HasPrefix(text, "/") { // as Telegram marks a command
+		entities = append(entities, map[string]any{"type": "bot_command", "offset": 0, "length": len(strings.Fields(text)[0])})
+	}
 	f.updates = append(f.updates, map[string]any{"update_id": f.next, "message": map[string]any{
-		"message_id": 8, "date": 1, "text": text, "from": map[string]any{"id": me, "first_name": "x"},
-		"chat": map[string]any{"id": me, "type": "private"},
+		"message_id": 8, "date": 1, "text": text, "from": map[string]any{"id": user, "first_name": "x"},
+		"chat":     map[string]any{"id": chat, "type": chatType},
+		"entities": entities,
 	}})
 }
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.0
+
+Deploy messages are short, a running deploy shows its steps in one message, and /status says what relay is doing.
+
+- **Details button.** Sends the full changelog, file list and config change, as a file when they are
+  too long. It answers nothing: the offer stays open. It has the same checks as Deploy.
+- **Progress.** One message per deploy, edited when a step changes, else every 15 seconds, never twice
+  within 3 seconds. After a restart Omnimo goes on with the same message. relay waits for none of it.
+- **/status** shows what runs, what waits, and the last deploy and test. Plain code, no AI; only for
+  you, in your private chat. When relay is silent for more than 60 seconds, it says so.
+- **Sound** only for offers, the second question, results and problems. Progress, "approved",
+  "cancelled" and "expired" are silent.
+- **No links in relay's texts**: `README.md` stays a file name, there is no preview, and every
+  character arrives unchanged.
+- A tap during a deploy is answered with `Waiting: another deploy is running`, and counts afterwards.
+- Works with an older relay as before, without Details, progress and status. No new setting,
+  folder, port or token.
+
 ## 1.1.0
 
 Deploy approvals: when relay (the build and deploy tool on the host) has a tested new version of

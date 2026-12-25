@@ -2,4 +2,4 @@
 // and at startup. Bump it (and CHANGELOG.md) for each release.
 package version
 
-const Version = "1.1.0"
+const Version = "1.2.0"

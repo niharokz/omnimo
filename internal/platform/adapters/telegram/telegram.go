@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -137,6 +138,7 @@ func (a *Adapter) dispatch(ctx context.Context, upd tgbotapi.Update, h platform.
 		UserID:    strconv.FormatInt(msg.From.ID, 10),
 		Username:  msg.From.UserName,
 		Text:      msg.Text,
+		Private:   msg.Chat.IsPrivate(),
 	}
 
 	if msg.IsCommand() {
@@ -159,6 +161,8 @@ func (a *Adapter) dispatch(ctx context.Context, upd tgbotapi.Update, h platform.
 			call(h.OnDownload, ctx, base)
 		case "stats":
 			call(h.OnStats, ctx, base)
+		case "status":
+			call(h.OnStatus, ctx, base)
 		default:
 			call(h.OnUnknown, ctx, base)
 		}
@@ -284,9 +288,49 @@ func (a *Adapter) EditMessage(chatID, messageID, text string, kb *platform.Keybo
 	return nil // "not modified" is a harmless race during fast progress edits
 }
 
-// SendDocument sends data as a file.
+// literal is the entity for a text that arrives as it is: inside a "pre"
+// block Telegram looks for no links, mentions, hashtags or commands, so
+// README.md stays a file name. The text itself is not changed or escaped.
+func literal(text string) []tgbotapi.MessageEntity {
+	return []tgbotapi.MessageEntity{{Type: "pre", Length: len(utf16.Encode([]rune(text)))}} // Telegram counts UTF-16
+}
+
+// SendText is SendMessage for a text of another program: nothing in it
+// becomes a link, no preview appears. silent: without a sound.
+func (a *Adapter) SendText(chatID, text string, kb *platform.Keyboard, silent bool) (platform.Message, error) {
+	var last platform.Message
+	chunks := splitMessage(text, telegramMaxChunk)
+	for i, chunk := range chunks {
+		msg := tgbotapi.NewMessage(chatIDFrom(chatID), chunk)
+		msg.Entities, msg.DisableWebPagePreview, msg.DisableNotification = literal(chunk), true, silent
+		if markup := a.toInlineKeyboard(kb); markup != nil && i == len(chunks)-1 {
+			msg.ReplyMarkup = markup
+		}
+		sent, err := a.bot.Send(msg)
+		if err != nil {
+			return platform.Message{}, a.redactErr("telegram: send", err)
+		}
+		last = platform.Message{ChatID: chatID, MessageID: strconv.Itoa(sent.MessageID)}
+	}
+	return last, nil
+}
+
+// EditText replaces the text of a message that SendText sent (one message).
+func (a *Adapter) EditText(chatID, messageID, text string) error {
+	msgID, _ := strconv.Atoi(messageID)
+	edit := tgbotapi.NewEditMessageText(chatIDFrom(chatID), msgID, text)
+	edit.Entities, edit.DisableWebPagePreview = literal(text), true
+	if _, err := a.bot.Send(edit); err != nil && !strings.Contains(err.Error(), "message is not modified") {
+		return a.redactErr("telegram: edit", err)
+	}
+	return nil
+}
+
+// SendDocument sends data as a file, without a sound: it belongs to a message
+// that has one, or to a tap.
 func (a *Adapter) SendDocument(chatID, name string, data []byte) error {
 	doc := tgbotapi.NewDocument(chatIDFrom(chatID), tgbotapi.FileBytes{Name: name, Bytes: data})
+	doc.DisableNotification = true
 	if _, err := a.bot.Send(doc); err != nil {
 		return a.redactErr("telegram: send file", err)
 	}

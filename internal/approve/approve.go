@@ -30,7 +30,8 @@ import (
 )
 
 const (
-	prefix     = "rl:" // callback data: rl:<id>:<d|c>:<code>, 57 of Telegram's 64 bytes
+	prefix     = "rl:" // callback data: rl:<id>:<d|c|i>:<code>, 57 of Telegram's 64 bytes
+	oneMessage = 4000  // bytes; longer Details come as a file
 	maxText    = 64 << 10
 	maxChanges = 20 << 20
 	retryAfter = 30 * time.Second // after Telegram did not take a message
@@ -39,12 +40,13 @@ const (
 var (
 	idRe   = regexp.MustCompile(`^[0-9]{19}$`)
 	codeRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	dataRe = regexp.MustCompile(`^rl:([0-9]{19}):([dc]):([0-9a-f]{32})$`)
+	dataRe = regexp.MustCompile(`^rl:([0-9]{19}):([dci]):([0-9a-f]{32})$`)
 )
 
 // Chat is what this package needs of a platform; only Telegram has it.
 type Chat interface {
-	SendMessage(chatID, text string, kb *platform.Keyboard) (platform.Message, error)
+	SendText(chatID, text string, kb *platform.Keyboard, silent bool) (platform.Message, error)
+	EditText(chatID, messageID, text string) error
 	SendDocument(chatID, name string, data []byte) error
 	RemoveKeyboard(chatID, messageID string) error
 	AnswerCallback(callbackID, text string) error
@@ -62,6 +64,12 @@ type Courier struct {
 	answered  map[string]bool
 	complain  map[string]bool // broken offers, logged once
 	waitUntil time.Time
+
+	// The progress messages (report.go): only the goroutine of progressPass uses these.
+	live        map[string]*live
+	badProgress map[string]bool
+	lastEdit    time.Time
+	editWait    time.Time // after Telegram did not take one
 }
 
 // New returns nil when the platform cannot show approvals.
@@ -79,6 +87,7 @@ func newCourier(cfg *config.Config, chat Chat) *Courier {
 		cfg: cfg, chat: chat,
 		offers: filepath.Join(dir, "offers"), answers: filepath.Join(dir, "answers"),
 		shown: map[string]bool{}, fileSent: map[string]bool{}, answered: map[string]bool{}, complain: map[string]bool{},
+		live: map[string]*live{}, badProgress: map[string]bool{},
 	}
 }
 
@@ -97,18 +106,21 @@ func (c *Courier) Start(ctx context.Context) {
 		return
 	}
 	log.Printf("approve: on, deploy offers from %s", c.offers)
-	go func() {
-		t := time.NewTicker(time.Duration(max(c.cfg.OutboxPollSeconds(), 1)) * time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				c.pass()
-			}
+	go every(ctx, time.Duration(max(c.cfg.OutboxPollSeconds(), 1))*time.Second, func(time.Time) { c.pass() })
+	go every(ctx, time.Second, func(time.Time) { c.progressPass(time.Now()) })
+}
+
+func every(ctx context.Context, d time.Duration, do func(time.Time)) {
+	t := time.NewTicker(d)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			do(now)
 		}
-	}()
+	}
 }
 
 // owner is the one person who may see and answer offers: NOTIFY_CHAT_ID when
@@ -121,6 +133,12 @@ func (c *Courier) owner() string {
 	return id
 }
 
+// mine: is it the owner, in the private chat with them.
+func (c *Courier) mine(userID, chatID string, private bool) bool {
+	me := c.owner()
+	return me != "" && userID == me && chatID == me && private
+}
+
 // ── relay → chat ─────────────────────────────────────────────────────────
 
 type offer struct {
@@ -129,8 +147,11 @@ type offer struct {
 	expires time.Time
 	text    string
 	changes []byte // changes.txt, or nil
+	silent  bool   // no sound
+	details bool   // there is a details.txt for the button Details
 }
 
+// hasButtons: Deploy and Cancel. A notice can have Details alone.
 func (o offer) hasButtons() bool { return o.kind != "notice" }
 func (o offer) isLate() bool     { return !time.Now().Before(o.expires) }
 
@@ -148,7 +169,7 @@ func (c *Courier) load(id string) (offer, error) {
 		}
 	}
 	sec, err := strconv.ParseInt(kv["expires"], 10, 64)
-	o.kind, o.code, o.expires = kv["kind"], kv["code"], time.Unix(sec, 0)
+	o.kind, o.code, o.expires, o.silent = kv["kind"], kv["code"], time.Unix(sec, 0), kv["silent"] == "1"
 	switch {
 	case kv["v"] != "1" || err != nil:
 		return o, errors.New("not an offer of version 1")
@@ -164,6 +185,8 @@ func (c *Courier) load(id string) (offer, error) {
 	if o.text = string(text); strings.TrimSpace(o.text) == "" {
 		return o, errors.New("no text")
 	}
+	st, err := os.Lstat(filepath.Join(dir, "details.txt"))
+	o.details = err == nil && st.Mode().IsRegular() && codeRe.MatchString(o.code)
 	o.changes, err = readSmall(filepath.Join(dir, "changes.txt"), maxChanges)
 	if err != nil && !os.IsNotExist(err) {
 		return o, err // never show buttons without the file that belongs to them
@@ -252,18 +275,23 @@ func (c *Courier) show(to, id string, o offer) error {
 		}
 		c.fileSent[id] = true
 	}
-	var kb *platform.Keyboard
+	var row []platform.Button
 	if o.hasButtons() {
 		label := "Deploy"
 		if o.kind == "confirm" {
 			label = "Yes, deploy"
 		}
-		kb = &platform.Keyboard{Rows: [][]platform.Button{{
-			{Label: label, CallbackData: prefix + id + ":d:" + o.code},
-			{Label: "Cancel", CallbackData: prefix + id + ":c:" + o.code},
-		}}}
+		row = append(row, platform.Button{Label: label, CallbackData: prefix + id + ":d:" + o.code},
+			platform.Button{Label: "Cancel", CallbackData: prefix + id + ":c:" + o.code})
 	}
-	msg, err := c.chat.SendMessage(to, o.text, kb)
+	if o.details {
+		row = append(row, platform.Button{Label: "Details", CallbackData: prefix + id + ":i:" + o.code})
+	}
+	var kb *platform.Keyboard
+	if row != nil {
+		kb = &platform.Keyboard{Rows: [][]platform.Button{row}}
+	}
+	msg, err := c.chat.SendText(to, o.text, kb, o.silent)
 	if err != nil {
 		return err
 	}
@@ -322,8 +350,7 @@ func (c *Courier) Tap(cb platform.Callback) {
 
 // tap returns the short text to show. relay checks all of this again.
 func (c *Courier) tap(cb platform.Callback) string {
-	me := c.owner()
-	if me == "" || cb.UserID != me || cb.ChatID != me || !cb.Private {
+	if !c.mine(cb.UserID, cb.ChatID, cb.Private) {
 		log.Printf("approve: refused a tap of user id=%s in chat %s", cb.UserID, cb.ChatID)
 		return "Not allowed."
 	}
@@ -343,9 +370,13 @@ func (c *Courier) tap(cb platform.Callback) string {
 		return "Already answered."
 	}
 	o, err := c.load(id)
-	if err != nil || !o.hasButtons() || o.isLate() || subtle.ConstantTimeCompare([]byte(o.code), []byte(m[3])) != 1 {
+	fits := o.hasButtons() || (m[2] == "i" && o.details)
+	if err != nil || !fits || o.isLate() || subtle.ConstantTimeCompare([]byte(o.code), []byte(m[3])) != 1 {
 		_ = c.chat.RemoveKeyboard(cb.ChatID, cb.MessageID)
 		return "This offer is no longer valid."
+	}
+	if m[2] == "i" {
+		return c.sendDetails(cb.ChatID, id)
 	}
 	if err := writeAnswer(file, fmt.Sprintf("id=%s\ncode=%s\nanswer=%s\n", id, o.code, answer)); err != nil {
 		log.Printf("approve: the answer to %s could not be written: %v", id, err)
@@ -356,7 +387,30 @@ func (c *Courier) tap(cb platform.Callback) string {
 	if err := c.chat.RemoveKeyboard(cb.ChatID, cb.MessageID); err != nil {
 		log.Printf("approve: %v", err)
 	}
+	if s, err := c.readStatus(); err == nil && s.deploys(time.Now()) {
+		return "Waiting: another deploy is running"
+	}
 	return "Passed on to relay: " + word
+}
+
+// sendDetails shows details.txt as relay wrote it. Nothing is written: the
+// offer stays as it is, and relay does not hear of it.
+func (c *Courier) sendDetails(to, id string) string {
+	text, err := readSmall(filepath.Join(c.offers, id, "details.txt"), maxChanges)
+	switch {
+	case err != nil:
+	case strings.TrimSpace(string(text)) == "":
+		return "There are no details."
+	case len(text) <= oneMessage:
+		_, err = c.chat.SendText(to, string(text), nil, true)
+	default:
+		err = c.chat.SendDocument(to, "details.txt", text)
+	}
+	if err != nil {
+		log.Printf("approve: the details of %s were not sent: %v", id, err)
+		return "The details could not be sent. Try again."
+	}
+	return ""
 }
 
 // writeAnswer makes the file complete at once, by rename.

@@ -32,6 +32,7 @@ Nimo — your personal AI companion
 /download --history       recently finished downloads
 /download                 unfinished downloads with pause/resume/cancel/retry/delete buttons
 /stats                    host health report
+/status                   what relay builds, tests and deploys now
 
 ## denied
 🚫 Not authorised.

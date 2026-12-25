@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.1.0)
+# omnimo — architecture (v1.2.0)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.
@@ -17,7 +17,7 @@ One Go binary (`omnimo`) with subcommands, run as a container next to Ollama:
 | `omnimo models list\|pull\|rm\|update` | see and manage Ollama models |
 | `omnimo persona show\|path\|reset` | see and manage the personality files |
 | `omnimo health` | PASS/FAIL check of Ollama, Trove, outbox, events |
-| `omnimo version` | prints `1.1.0` (`internal/version`) |
+| `omnimo version` | prints `1.2.0` (`internal/version`) |
 
 Responsibilities: talk to the user on Telegram (`/nimo`, `/note`, `/event`,
 `/done`, `/download`, `/stats`), answer with a local Ollama model (online
@@ -121,7 +121,8 @@ internal/
   events/                  event.md CRUD, shared schema, flock, pending confirmations
   filelock/                tiny flock(2) wrapper (copyable into Kronos/Natlas)
   outbox/                  outbox folder -> Telegram delivery; Write() for producers
-  approve/                 relay's deploy offers -> Telegram, the owner's tap -> answer file; no AI
+  approve/                 approve.go: relay's deploy offers -> Telegram, the owner's tap -> answer file;
+                           report.go: progress messages and /status; no AI
   trove/                   client for the Trove downloader API
   stats/                   host health report for /stats
   bot/                     one file per command; the only package that knows every piece
@@ -149,6 +150,7 @@ event.go      /event, /e, parseEditIntent (shared with /nimo -e), confirm/cancel
 done.go       /done
 download.go   /download, /d: Trove front-end, status lines, buttons, dl:<action>:<id> callbacks
 stats.go      /stats (+ DeepSeek balance line)
+status.go     /status (approve.Courier.Status; refuses everyone but the owner)
 plaintext.go  plain-text routing, unknown-command fallback
 router.go     /nimo context routing (keywords -> files, config context.*)
 helpers.go    stateless text/JSON helpers
@@ -445,9 +447,13 @@ keep both exact.
 
 | Path | Written by | Content |
 |---|---|---|
-| `offers/<id>/offer` | relay | lines `v=1`, `kind=notice\|offer\|confirm`, `code=` (32 hex digits, empty for a notice), `expires=` (unix time) |
+| `offers/<id>/offer` | relay | lines `v=1`, `kind=notice\|offer\|confirm`, `code=` (32 hex digits; a notice has one only for Details), `expires=` (unix time), optional `silent=1` (no sound). Unknown lines are skipped |
 | `offers/<id>/text` | relay | the message, sent exactly as given (plain text, no Markdown) |
 | `offers/<id>/changes.txt` | relay | optional: sent as a file **before** the text, so buttons never appear without it |
+| `offers/<id>/details.txt` | relay | optional: what the button Details sends |
+| `offers/<id>.progress` | relay | one deploy: lines `v=1`, `app`, `version`, `doing=deploy\|undo`, `steps` (names with `\|` between), `step` (the current one, from 1), `started`, `wait` (`until-HH:MM`, `test`, `build`, `deploy`, `start`), `result` (`live`, `back`, `stopped`, `cut`), `ended` |
+| `offers/.status` | relay | `v=1`, `time` (the time stamp), `zone` (`+0530`), and any number of `now=deploy <app> <version> <since> <step>`, `now=test\|build\|image <app> <commit or version, or -> <since>`, `wait=<offer, tap or as above> <app> <version>`; at most one `last=<app> <version> <result> <time>`, `test=<app> <commit> <result> <time>` |
+| `answers/<id>.progress` | Omnimo | the id of the progress message, to go on with it after a restart |
 | `answers/<id>.sent` | Omnimo | delivered; holds the id of the message with the buttons (empty for a notice) |
 | `answers/<id>.answer` | Omnimo | exactly `id=<id>`, `code=<code>`, `answer=deploy\|cancel`, one per line |
 
@@ -458,13 +464,35 @@ rename; dotfiles are ignored. relay removes offers and answers; Omnimo removes
 **Sending**: one goroutine from `Bot.Start`, every `outbox.poll_seconds`. Oldest
 first, stops at the first failure and tries again after 30 s. If `answers` cannot
 be written, nothing is sent. `offer` has the buttons Deploy and Cancel, `confirm`
-(relay's second question) has "Yes, deploy" and Cancel.
+(relay's second question) has "Yes, deploy" and Cancel. Where there is a `details.txt`,
+Details comes last, for a refusal (a notice) alone.
 
-**A tap** (`rl:<id>:<d|c>:<code>`) is looked at first in `bot.handleCallback`, by
+**Text of relay** goes out with `SendText`/`EditText`: the whole text is one `pre` entity
+(not Markdown or HTML, so nothing is escaped), in which Telegram looks for no links, and the
+preview is off.
+
+**A tap** (`rl:<id>:<d|c|i>:<code>`) is looked at first in `bot.handleCallback`, by
 `Courier.Tap`, and reaches nothing else. It counts only when the user id is
 `NOTIFY_CHAT_ID`, that id is in `ALLOWED_USERS`, the chat is the private chat with
 that user, the offer is there and not expired, its code is the one in the button,
 and it was not answered yet. relay checks the code, the time and the commit again.
+Details (`:i:`) passes the same checks and then only sends `details.txt`, over 4000 bytes as
+a file; it writes nothing, so it can be tapped again and the offer stays open. While `.status`
+says that a deploy runs, Deploy and Cancel are answered with "Waiting: another deploy is running";
+relay reads the answer file afterwards.
+
+**Progress** (`report.go`): a goroutine of its own, every second, that shares nothing with
+offers and taps. One message per `<id>.progress`: sent silently, edited when anything but the
+time changes, else every 15 s, never two calls within 3 s over all messages; 30 s pause after a
+failure. A deploy that ended before it was ever shown is not shown. When the time stamp is older
+than 60 s, the message says so instead of counting on.
+
+**`/status`** (`Courier.Status`) formats `.status`; every value is checked against a pattern, a line
+that does not fit is skipped. Times use relay's `zone`: the image has no time zone data. A time
+stamp older than 60 s: "Relay does not answer since …", and nothing of `now` and `wait`.
+
+**Old and new**: an older relay writes no details, progress or status, and everything else works as
+in 1.1.0; Omnimo 1.1.0 skips the new files and lines (only names of 19 digits are offers).
 
 **The AI has no way in**: `approve` imports neither `ai`, `brain`, `persona` nor
 `bot`; offers are not in `/data`, are not added to memory or context; a typed text
@@ -474,8 +502,8 @@ is never an answer; the code of an offer is never logged.
 `NOTIFY_CHAT_ID` is not a user id (a group's is negative) or not in
 `ALLOWED_USERS`, or a platform other than Telegram.
 
-Tests: `internal/approve/approve_test.go`, and the whole bot against a pretend
-Telegram server in `internal/platform/adapters/telegram/approve_test.go`.
+Tests: `approve_test.go` and `report_test.go` in `internal/approve/`, and the whole bot against a pretend
+Telegram server in `internal/platform/adapters/telegram/` (the same two names).
 
 ## Shared events file (`internal/events/`)
 
@@ -605,7 +633,8 @@ taking the whole `omnimo` process down.
 | `/event --list/--add/--edit/--close/--done/--delete/--confirm/--cancel` | `/e` | `bot.handleEvent` (`event.go`) |
 | `/done [id or title]` | — | `bot.handleDone` (`done.go`) (+ `done:<id>` callback) |
 | `/download [<link(s)>] [--audio\|-a] [--history]` | `/d` | `bot.handleDownload` (`download.go`) (+ `dl:<action>:<id>` callback) |
-| Deploy / Cancel buttons | — | `approve.Courier.Tap` (`rl:<id>:<d\|c>:<code>` callback) |
+| Deploy / Cancel / Details buttons | — | `approve.Courier.Tap` (`rl:<id>:<d\|c\|i>:<code>` callback) |
+| `/status` | — | `bot.handleStatus` (`status.go`) → `approve.Courier.Status` |
 | `/stats` | — | `bot.handleStats` (`stats.go`) |
 | plain text | — | `bot.handlePlainText` (`plaintext.go`, regex routing → nimo/note) |
 
@@ -622,6 +651,7 @@ event - Manage events (also /e)
 done - Close an event
 download - Queue a download (also /d)
 stats - Host health report
+status - What relay is doing
 help - Show help
 ```
 
@@ -639,7 +669,8 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/ai/providers/deepseek/deepseek.go`: Client New Client.Name chatMessage Client.Ask Client.doRequest BalanceInfo Balance Client.GetBalance
 - `internal/ai/providers/ollama/ensure.go`: EnsureResult EnsureModels estimateSizeGB
 - `internal/ai/providers/ollama/ollama.go`: Client New Client.Name Client.modelFor Client.Ask Client.AskStream chatMessage chatRequest chatStreamChunk Client.chat ModelInfo Client.ListModels PullProgress Client.Pull Client.Delete
-- `internal/approve/approve.go`: Chat Courier New newCourier Courier.Start Courier.owner offer offer.hasButtons offer.isLate Courier.load readSmall Courier.pass Courier.sentFile Courier.show Courier.tidy Owns Courier.Tap Courier.tap writeAnswer
+- `internal/approve/approve.go`: Chat Courier New newCourier Courier.Start every Courier.owner Courier.mine offer offer.hasButtons offer.isLate Courier.load readSmall Courier.pass Courier.sentFile Courier.show Courier.tidy Owns Courier.Tap Courier.tap Courier.sendDetails writeAnswer
+- `internal/approve/report.go`: readLines last unix took status Courier.readStatus status.isStale status.day status.silentSince status.deploys words status.text status.nowLine status.lastLines waitWord Courier.Status progress loadProgress progress.text progress.state live Courier.progressFile Courier.progressPass Courier.showProgress Courier.tidyProgress
 - `internal/bot/bot.go`: Bot New Bot.Start Bot.recoverUpdate Bot.recoverCallback Bot.isAllowed Bot.deny Bot.handleCallback
 - `internal/bot/done.go`: Bot.handleDone
 - `internal/bot/download.go`: Bot.handleDownload splitDownloadFlags duplicateLine Bot.listDownloads Bot.renderOpenList Bot.listHistory Bot.handleDownloadCallback statusLine jobTitle truncateRunes formatBytes formatSpeed formatETA jobButtons
@@ -651,6 +682,7 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/bot/router.go`: Bot.matchedSections Bot.gatherContext
 - `internal/bot/start.go`: Bot.handleStart Bot.handleHelp
 - `internal/bot/stats.go`: Bot.handleStats Bot.deepseekUsageLine
+- `internal/bot/status.go`: Bot.handleStatus
 - `internal/brain/brain.go`: Brain New Brain.onlineProvider Brain.Ask Brain.askOnline Brain.AskStream Mode
 - `internal/config/config.go`: Config Load ResolveConfigPaths Config.Reload loadInto Config.Get Config.getString Config.getBool Config.getInt Config.getFloat Config.getAnySlice envString splitList Config.TelegramBotToken Config.OnlineAPIKey Config.allowedEntries isNumericID Config.AllowedUsers Config.IgnoredAllowedEntries Config.Validate Config.PlatformActive Config.OllamaHost Config.ModelFast Config.ModelDeep Config.InteractiveTimeoutSeconds Config.BackgroundTimeoutSeconds Config.OllamaEditIntervalSeconds Config.OllamaAutoPull Config.OllamaMemLimitGB Config.OnlineEnabled Config.OnlineAutoFallback Config.OnlineProvider Config.OnlineBaseURL Config.OnlineTemperature Config.OnlineModelFast Config.OnlineModelDeep Config.BackendEmoji Config.NimoCooldownSeconds Config.NimoOfflineCooldownSeconds Config.UserName Config.PersonaNicknames Config.DataDir Config.ApproveDir Config.dataPath Config.EventsFile Config.PendingFile Config.NoteFile Config.NotesDir Config.LTMFile Config.OutboxDir Config.PersonaDir Config.NimoPersonaFile Config.OmnimoVoiceFile Config.ContextFiles Config.ContextKeywords Config.ContextMaxChars Config.EventDefault Config.PendingTTLSeconds Config.TroveURL Config.TroveTimeoutSeconds Config.TroveToken Config.ReactionNimoAck Config.ReactionNote Config.ReactionDownloadAck Config.ReactionEvent Config.ReactionStatsAck RoutingRule Config.MessageRouting Config.OutboxPollSeconds Config.OutboxMaxAgeHours Config.NotifyChatID Config.BriefingPrompt
 - `internal/events/events.go`: sanitizeID SlugID cleanStatus normalizeFrequency normalizePriority Event Data Store NewStore fileFormat BusyError BusyError.Error Store.busyError Store.withLock Store.Load Store.LoadOrEmpty Store.write Store.ListActiveText Store.Append Store.HasActive Store.Close Store.CloseExact Store.closeMatch Store.Edit Store.FormatPreview PendingIntent Store.LoadPending Store.SavePending Store.SetPending Store.PopPending
@@ -662,7 +694,7 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/platform/adapter.go`: Button Keyboard Message Callback Update CommandHandlers Adapter ErrNotImplemented ErrNotImplemented.Error
 - `internal/platform/adapters/discord/discord.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
 - `internal/platform/adapters/line/line.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
-- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.redact Adapter.redactErr safeLogger safeLogger.Println safeLogger.Printf Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage Adapter.SendDocument Adapter.RemoveKeyboard Adapter.AnswerCallback Adapter.SetReaction
+- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.redact Adapter.redactErr safeLogger safeLogger.Println safeLogger.Printf Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage literal Adapter.SendText Adapter.EditText Adapter.SendDocument Adapter.RemoveKeyboard Adapter.AnswerCallback Adapter.SetReaction
 - `internal/stats/stats.go`: Report Collect readMemInfo readLoadAvg readUptime readTemp diskUsage Report.Format formatDuration
 - `internal/trove/trove.go`: Job AddRequest AddResult APIError APIError.Error IsUnauthorized IsConflict IsNotFound hasStatus Client New Client.String Client.BaseURL Client.Add Client.List Client.Action Client.Delete Client.Health Client.do
 - `internal/version/version.go`: —

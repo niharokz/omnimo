@@ -49,6 +49,7 @@ type Update struct {
 	Command   string   // "" for plain text
 	Args      []string // command arguments, already split
 	Text      string   // full text (for plain-text routing)
+	Private   bool     // sent in a private chat, not in a group
 }
 
 // CommandHandlers is the set of callbacks core bot logic registers once at
@@ -63,6 +64,7 @@ type CommandHandlers struct {
 	OnDone      func(ctx context.Context, u Update)
 	OnDownload  func(ctx context.Context, u Update)
 	OnStats     func(ctx context.Context, u Update)
+	OnStatus    func(ctx context.Context, u Update)
 	OnPlainText func(ctx context.Context, u Update)
 	OnUnknown   func(ctx context.Context, u Update)
 	OnCallback  func(ctx context.Context, cb Callback)

@@ -81,6 +81,10 @@ Switch a tier: set `OLLAMA_MODEL_FAST` / `OLLAMA_MODEL_DEEP` in `.env`, then
 relay, the build and deploy tool on the host, can ask on Telegram before it puts a new version of
 an app live. Omnimo is only the messenger.
 
+A message has what you need to decide; **Details** sends the full changelog, file list and config
+change. After Deploy one message shows the steps, and the result comes as its own message. `/status`
+says what relay does now, what waits, and how the last deploy and test ended.
+
 1. In relay: `./build.sh approve on`. It makes the shared folder (`RELAY_APPROVE_DIR`, by default
    `relay-approve` in `DATA_PATH`), readable only by you. Do this **before** Omnimo starts with
    1.1.0, or Docker makes the folder as root and relay refuses it.
@@ -99,9 +103,11 @@ an app live. Omnimo is only the messenger.
 /note <text> · /note --new <text>
 /event --list|--add|--edit|--close|--delete|--confirm|--cancel
 /done [id] · /download [links] [--audio] [--history] · /stats · /help
+/status        what relay builds, tests and deploys (only you, in your private chat)
 ```
 
-BotFather command list: see ARCHITECTURE.md.
+BotFather command list: see ARCHITECTURE.md. `/help` shows your own `persona/omnimo.md`, which an
+update never changes: add the `/status` line there yourself, or restore the default.
 
 ## Development
 
