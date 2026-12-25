@@ -47,18 +47,18 @@ func TestProgressMessage(t *testing.T) {
 	write(t, dir, file, waiting("until-04:05"))
 	c.progressPass(at(-100))
 	c.progressPass(at(-50)) // a wait has no time that runs: no edit
-	if len(chat.log) != 1 || chat.last() != "text kronos 1.2.9 · waiting until 04:05" || !chat.silent[0] {
+	if len(chat.log) != 1 || chat.last() != "text ⏳ kronos 1.2.9 · waiting until 04:05" || !chat.silent[0] {
 		t.Fatalf("waiting: %q, silent %v", chat.log, chat.silent)
 	}
 	write(t, dir, file, waiting("test"))
 	c.progressPass(at(-40))
-	if chat.last() != "edit 5 kronos 1.2.9 · waiting for a test" {
+	if chat.last() != "edit 5 ⏳ kronos 1.2.9 · waiting for a test" {
 		t.Errorf("waiting for a test: %q", chat.last())
 	}
 
 	write(t, dir, file, prog(3, ""))
 	c.progressPass(at(100))
-	want := "edit 5 kronos 1.2.9 · deploying · 1m 40s\n✓ backup\n✓ new files\n▸ build\n· config test\n· start\n· health check"
+	want := "edit 5 🔨 kronos 1.2.9 · deploying · 1m 40s\n✓ backup\n✓ new files\n▸ build\n· config test\n· start\n· health check"
 	if chat.last() != want {
 		t.Errorf("deploying: %q", chat.last())
 	}
@@ -82,7 +82,7 @@ func TestProgressMessage(t *testing.T) {
 	}
 	write(t, dir, file, prog(6, fmt.Sprintf("result=live\nended=%d\n", at(192).Unix())))
 	c.progressPass(at(200))
-	if !strings.HasPrefix(chat.last(), "edit 5 kronos 1.2.9 · ✓ live · 3m 12s\n✓ backup") || strings.Count(chat.last(), "✓") != 7 {
+	if !strings.HasPrefix(chat.last(), "edit 5 ✅ kronos 1.2.9 · live · 3m 12s\n✓ backup") || strings.Count(chat.last(), "✓") != 6 {
 		t.Errorf("live: %q", chat.last())
 	}
 	t.Log("\n" + strings.TrimPrefix(chat.last(), "edit 5 "))
@@ -106,12 +106,12 @@ func TestProgressGoesBack(t *testing.T) {
 	c := start()
 	write(t, dir, pid+".progress", prog(3, "doing=undo\n"))
 	c.progressPass(at(65))
-	if want := "text kronos 1.2.9 · going back · 1m 05s\n✓ backup\n✓ new files\n✗ build\n· config test\n· start\n· health check"; chat.last() != want {
+	if want := "text ↩️ kronos 1.2.9 · going back · 1m 05s\n✓ backup\n✓ new files\n✗ build\n· config test\n· start\n· health check"; chat.last() != want {
 		t.Errorf("going back: %q", chat.last())
 	}
 	write(t, dir, pid+".progress", prog(3, fmt.Sprintf("doing=undo\nresult=back\nended=%d\n", at(70).Unix())))
 	c.progressPass(at(71))
-	if want := "edit 5 kronos 1.2.9 · ✗ went back · 1m 10s\n✓ backup\n✓ new files\n✗ build\n"; !strings.HasPrefix(chat.last(), want) {
+	if want := "edit 5 ↩️ kronos 1.2.9 · went back · 1m 10s\n✓ backup\n✓ new files\n✗ build\n"; !strings.HasPrefix(chat.last(), want) {
 		t.Errorf("went back: %q", chat.last())
 	}
 }
@@ -153,7 +153,7 @@ func TestProgressWhenTelegramIsNotReachable(t *testing.T) {
 	put(t, dir, 1, "offer", "an offer", nil)
 	chat.down["text"] = false
 	c.pass() // offers go their own way
-	if chat.last() != "text an offer" {
+	if chat.last() != "text 🚀 an offer" {
 		t.Errorf("the offer waited for the progress: %q", chat.log)
 	}
 	c.progressPass(at(10)) // it waits 30 s
@@ -161,14 +161,14 @@ func TestProgressWhenTelegramIsNotReachable(t *testing.T) {
 		t.Errorf("no pause after a failure: %q", chat.log)
 	}
 	c.progressPass(at(31))
-	if !strings.HasPrefix(chat.last(), "text kronos") {
+	if !strings.HasPrefix(chat.last(), "text 🔨 kronos") {
 		t.Errorf("not sent later: %q", chat.log)
 	}
 	write(t, dir, pid+".progress", prog(6, fmt.Sprintf("result=live\nended=%d\n", at(40).Unix())))
 	c.progressPass(at(41)) // the edit fails
 	chat.down["edit"] = false
 	c.progressPass(at(300))
-	if !strings.Contains(chat.last(), "✓ live · 40s") {
+	if !strings.Contains(chat.last(), "· live · 40s") {
 		t.Errorf("the end was lost: %q", chat.last())
 	}
 
@@ -191,7 +191,7 @@ func TestProgressOfASilentRelay(t *testing.T) {
 	c := start()
 	c.progressPass(at(30))
 	c.progressPass(at(90))
-	if chat.last() != "edit 5 kronos 1.2.9 · relay does not answer since 09:30" {
+	if chat.last() != "edit 5 ⚠️ kronos 1.2.9 · relay does not answer since 09:30" {
 		t.Errorf("%q", chat.last())
 	}
 }
@@ -223,18 +223,18 @@ func TestStatusText(t *testing.T) {
 	tested := fmt.Sprintf("test=kronos 7a27eb0 success %d\n", sec(-41*60))
 	for _, tc := range []struct{ name, file, want string }{
 		{"deploy", head + fmt.Sprintf("now=deploy kronos 1.2.9 %d build\n", sec(-100)) + last,
-			"Now: deploying kronos 1.2.9 (build, 1m 40s)\nWaiting: nothing\nLast: omnimo 1.1.0, live, today 08:31"},
+			"🔨 Now: deploying kronos 1.2.9 (build, 1m 40s)\nWaiting: nothing\nLast: omnimo 1.1.0, live, today 08:31"},
 		{"test", head + fmt.Sprintf("now=test omnimo 1cf8dc4 %d\n", sec(-52)) + last + tested,
-			"Now: testing omnimo 1cf8dc4 (52s)\nWaiting: nothing\nLast: omnimo 1.1.0, live, today 08:31\nLast test: kronos 7a27eb0, passed, today 08:49"},
-		{"build", head + fmt.Sprintf("now=build kshan 0.0.9 %d\n", sec(-130)), "Now: building kshan 0.0.9 (2m 10s)\nWaiting: nothing"},
-		{"image", head + fmt.Sprintf("now=image kshan - %d\n", sec(-130)), "Now: building the image of kshan (2m 10s)\nWaiting: nothing"},
-		{"nothing", head + "last=kronos 1.2.9 back " + fmt.Sprint(sec(-86400)) + "\n", "Now: nothing is running\nWaiting: nothing\nLast: kronos 1.2.9, went back, yesterday 09:30"},
+			"🧪 Now: testing omnimo 1cf8dc4 (52s)\nWaiting: nothing\nLast: omnimo 1.1.0, live, today 08:31\nLast test: kronos 7a27eb0, passed, today 08:49"},
+		{"build", head + fmt.Sprintf("now=build kshan 0.0.9 %d\n", sec(-130)), "🔨 Now: building kshan 0.0.9 (2m 10s)\nWaiting: nothing"},
+		{"image", head + fmt.Sprintf("now=image kshan - %d\n", sec(-130)), "🔨 Now: building the image of kshan (2m 10s)\nWaiting: nothing"},
+		{"nothing", head + "last=kronos 1.2.9 back " + fmt.Sprint(sec(-86400)) + "\n", "✅ Now: nothing is running\nWaiting: nothing\nLast: kronos 1.2.9, went back, yesterday 09:30"},
 		{"waiting", head + "wait=until-04:05 kronos 1.2.9\nwait=offer natlas 2.0.0\nwait=tap rahi 3.0\n",
-			"Now: nothing is running\nWaiting: kronos 1.2.9 (waiting until 04:05), natlas 2.0.0 (your answer), rahi 3.0 (your tap, after what runs now)"},
+			"✅ Now: nothing is running\nWaiting: kronos 1.2.9 (waiting until 04:05), natlas 2.0.0 (your answer), rahi 3.0 (your tap, after what runs now)"},
 		{"unknown and broken lines", head + "new=thing\nnow=dance kronos 1.0 5\nnow=deploy ../x 1.0 5 build\nwait=zzz kronos 1.0\nlast=kronos\ntest=x\n",
-			"Now: nothing is running\nWaiting: kronos 1.0 (waiting)"},
+			"✅ Now: nothing is running\nWaiting: kronos 1.0 (waiting)"},
 		{"old", fmt.Sprintf("v=1\ntime=%d\nzone=+0530\nnow=deploy kronos 1.2.9 %d build\nwait=offer a 1\n", sec(-18*60), sec(-19*60)) + last,
-			"Relay does not answer since 09:12\nLast known: omnimo 1.1.0, live, today 08:31"},
+			"⚠️ Relay does not answer since 09:12\nLast known: omnimo 1.1.0, live, today 08:31"},
 	} {
 		write(t, dir, ".status", tc.file)
 		s, err := c.readStatus()
@@ -266,15 +266,15 @@ func TestStatusIsOnlyForTheOwner(t *testing.T) {
 	if len(chat.log) != 0 {
 		t.Errorf("sent %q", chat.log)
 	}
-	if !c.Status(platform.Update{UserID: "42", ChatID: "42", Private: true}) || !strings.HasPrefix(chat.last(), "text Now: nothing is running") {
+	if !c.Status(platform.Update{UserID: "42", ChatID: "42", Private: true}) || !strings.Contains(strings.Join(chat.log, "|"), "text ✅ Now: nothing is running") {
 		t.Errorf("the owner got %q", chat.log)
 	}
 	// a relay from before: no .status
 	if err := os.Remove(filepath.Join(dir, "offers", ".status")); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Status(platform.Update{UserID: "42", ChatID: "42", Private: true}) || !strings.Contains(chat.last(), "Relay does not say what it does") {
-		t.Errorf("without a status: %q", chat.last())
+	if !c.Status(platform.Update{UserID: "42", ChatID: "42", Private: true}) || !strings.Contains(strings.Join(chat.log, "|"), "Relay does not say what it does") {
+		t.Errorf("without a status: %q", chat.log)
 	}
 	var none *Courier
 	if none.Status(platform.Update{UserID: "42", ChatID: "42", Private: true}) {

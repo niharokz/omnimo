@@ -142,7 +142,7 @@ func words(line string, n, i int) []string {
 func (s status) text(now time.Time) string {
 	var out []string
 	if s.isStale(now) {
-		out = append(out, s.silentSince(now))
+		out = append(out, eWarn+" "+s.silentSince(now))
 		for _, l := range s.lastLines(now) {
 			out = append(out, strings.Replace(l, "Last", "Last known", 1))
 		}
@@ -150,11 +150,16 @@ func (s status) text(now time.Time) string {
 	}
 	for _, l := range s.lines["now"] {
 		if t := s.nowLine(l, now); t != "" {
-			out = append(out, "Now: "+t)
+			if out = append(out, "Now: "+t); len(out) == 1 {
+				out[0] = eBuild + " " + out[0]
+				if strings.HasPrefix(l, "test ") {
+					out[0] = eTest + " Now: " + t
+				}
+			}
 		}
 	}
 	if len(out) == 0 {
-		out = append(out, "Now: nothing is running")
+		out = append(out, eGood+" Now: nothing is running")
 	}
 	var waits []string
 	for _, l := range s.lines["wait"] {
@@ -222,15 +227,13 @@ func (c *Courier) Status(u platform.Update) bool {
 	if c == nil || !c.mine(u.UserID, u.ChatID, u.Private) {
 		return false
 	}
-	text := "Relay does not say what it does. Is relay-approve on, and new enough?"
+	text := eWarn + " Relay does not say what it does. Is relay-approve on, and new enough?"
 	if s, err := c.readStatus(); err == nil {
 		text = s.text(time.Now())
 	} else if !os.IsNotExist(err) {
 		log.Printf("approve: .status: %v", err)
 	}
-	if _, err := c.chat.SendText(u.ChatID, text, nil, true); err != nil {
-		log.Printf("approve: %v", err)
-	}
+	c.answerNow(u, text, time.Now())
 	return true
 }
 
@@ -276,23 +279,27 @@ func loadProgress(path string) (progress, error) {
 func (p progress) text(now time.Time, silent string) string {
 	head := p.app + " " + p.version + " · "
 	switch {
+	case (p.app == "relay" || p.app == "omnimo") && p.result == "stopped" && p.started.IsZero():
+		// a relay before 1.2.0 ends it when it hands the update to relay-updater
+		return eBuild + " " + p.app + " " + p.version + " is handed over to be put in. What becomes of it comes as a message."
 	case p.result != "":
-		word := map[string]string{"live": "✓ live", "back": "✗ went back", "stopped": "✗ not deployed", "cut": "✗ cut off"}[p.result]
+		word := map[string]string{"live": "live", "back": "went back", "stopped": "not deployed", "cut": "cut off"}[p.result]
+		e := map[string]string{"live": eGood, "back": eBack, "stopped": eBad, "cut": eBad}[p.result]
 		if word == "" {
-			word = "ended"
+			word, e = "ended", eGood
 		}
-		head += word
+		head = e + " " + head + word
 		if !p.started.IsZero() && !p.ended.IsZero() {
 			head += " · " + took(p.ended.Sub(p.started))
 		}
 	case silent != "":
-		return head + silent
+		return eWarn + " " + head + silent
 	case p.started.IsZero():
-		return head + waitWord(p.wait)
+		return eWait + " " + head + waitWord(p.wait)
 	case p.undo:
-		head += "going back · " + took(now.Sub(p.started))
+		head = eBack + " " + head + "going back · " + took(now.Sub(p.started))
 	default:
-		head += "deploying · " + took(now.Sub(p.started))
+		head = eBuild + " " + head + "deploying · " + took(now.Sub(p.started))
 	}
 	if p.started.IsZero() {
 		return head
@@ -339,6 +346,9 @@ func (c *Courier) progressPass(now time.Time) {
 	entries, err := os.ReadDir(c.offers)
 	if err != nil || to == "" {
 		return
+	}
+	if s, err := c.readStatus(); err == nil && last(s.lines, "cards") == "1" {
+		return // its jobs are cards (card.go)
 	}
 	silent := ""
 	if s, err := c.readStatus(); err == nil && s.isStale(now) {
@@ -413,8 +423,8 @@ func (c *Courier) showProgress(to, id string, p progress, now time.Time, silent 
 	case state == l.state && now.Sub(l.at) < timeRefresh:
 		return false, nil
 	default:
-		if err := c.chat.EditText(to, l.message, text); err != nil {
-			if strings.Contains(err.Error(), "message to edit not found") || strings.Contains(err.Error(), "message can't be edited") {
+		if err := c.chat.EditText(to, l.message, text, nil); err != nil {
+			if isGone(err) {
 				l.gone = true
 				return true, nil
 			}

@@ -8,15 +8,14 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -28,18 +27,16 @@ type Adapter struct {
 	token    string
 	endpoint string // of the Bot API; tests use a pretend one
 	bot      *tgbotapi.BotAPI
-	http     *http.Client
 }
 
 // Timeouts: long-poll is 30s, so 90s never cuts a healthy getUpdates.
 const (
-	apiTimeout      = 90 * time.Second
-	reactionTimeout = 20 * time.Second
-	maxHandlers     = 8 // updates handled at once
+	apiTimeout  = 90 * time.Second
+	maxHandlers = 8 // updates handled at once
 )
 
 func New(token string) *Adapter {
-	return &Adapter{token: token, endpoint: tgbotapi.APIEndpoint, http: &http.Client{Timeout: reactionTimeout}}
+	return &Adapter{token: token, endpoint: tgbotapi.APIEndpoint}
 }
 
 // redact removes the bot token from any text (Telegram URLs embed it).
@@ -291,70 +288,61 @@ func (a *Adapter) EditMessage(chatID, messageID, text string, kb *platform.Keybo
 	return nil // "not modified" is a harmless race during fast progress edits
 }
 
-// literal is the entity for a text that arrives as it is: inside a "pre"
-// block Telegram looks for no links, mentions, hashtags or commands, so
-// README.md stays a file name. The text itself is not changed or escaped.
-func literal(text string) []tgbotapi.MessageEntity {
-	return []tgbotapi.MessageEntity{{Type: "pre", Length: len(utf16.Encode([]rune(text)))}} // Telegram counts UTF-16
-}
-
-// linked is literal with one exception: a line that is an https address and
-// nothing else stays outside the "pre" blocks, so it can be tapped.
-func linked(text string) []tgbotapi.MessageEntity {
-	var out []tgbotapi.MessageEntity
-	from, at := 0, 0
-	block := func(to int) {
-		if to > from {
-			out = append(out, tgbotapi.MessageEntity{Type: "pre", Offset: from, Length: to - from})
-		}
-	}
-	for _, line := range strings.SplitAfter(text, "\n") {
-		n := len(utf16.Encode([]rune(line)))
-		if linkRe.MatchString(strings.TrimSuffix(line, "\n")) {
-			block(at)
-			from = at + n
-		}
-		at += n
-	}
-	block(at)
-	return out
-}
-
-var linkRe = regexp.MustCompile(`^https://[A-Za-z0-9./:_~%?=&-]+$`)
-
 // SendText is SendMessage for a text of another program: nothing in it
-// becomes a link, but for a line of its own in a message without buttons; no
-// preview appears. silent: without a sound.
+// becomes a link, a mention or a command (marks.go), and no preview appears.
+// silent: without a sound.
 func (a *Adapter) SendText(chatID, text string, kb *platform.Keyboard, silent bool) (platform.Message, error) {
 	var last platform.Message
 	chunks := splitMessage(text, telegramMaxChunk)
 	for i, chunk := range chunks {
 		msg := tgbotapi.NewMessage(chatIDFrom(chatID), chunk)
-		msg.Entities, msg.DisableWebPagePreview, msg.DisableNotification = literal(chunk), true, silent
-		if kb == nil {
-			msg.Entities = linked(chunk)
-		}
+		msg.Entities, msg.DisableWebPagePreview, msg.DisableNotification = marks(chunk, kb == nil), true, silent
 		if markup := a.toInlineKeyboard(kb); markup != nil && i == len(chunks)-1 {
 			msg.ReplyMarkup = markup
 		}
 		sent, err := a.bot.Send(msg)
 		if err != nil {
-			return platform.Message{}, a.redactErr("telegram: send", err)
+			return platform.Message{}, a.apiErr("telegram: send", err)
 		}
 		last = platform.Message{ChatID: chatID, MessageID: strconv.Itoa(sent.MessageID)}
 	}
 	return last, nil
 }
 
-// EditText replaces the text of a message that SendText sent (one message).
-func (a *Adapter) EditText(chatID, messageID, text string) error {
+// EditText replaces the text and the buttons of a message that SendText sent
+// (one message). Without kb its buttons go.
+func (a *Adapter) EditText(chatID, messageID, text string, kb *platform.Keyboard) error {
 	msgID, _ := strconv.Atoi(messageID)
 	edit := tgbotapi.NewEditMessageText(chatIDFrom(chatID), msgID, text)
-	edit.Entities, edit.DisableWebPagePreview = literal(text), true
+	edit.Entities, edit.DisableWebPagePreview = marks(text, false), true
+	if edit.ReplyMarkup = a.toInlineKeyboard(kb); edit.ReplyMarkup == nil {
+		edit.ReplyMarkup = &tgbotapi.InlineKeyboardMarkup{InlineKeyboard: [][]tgbotapi.InlineKeyboardButton{}}
+	}
 	if _, err := a.bot.Send(edit); err != nil && !strings.Contains(err.Error(), "message is not modified") {
-		return a.redactErr("telegram: edit", err)
+		return a.apiErr("telegram: edit", err)
 	}
 	return nil
+}
+
+// DeleteMessage removes a message, also one that you sent in the private
+// chat. Telegram allows it for 48 hours. One that is gone already is no error.
+func (a *Adapter) DeleteMessage(chatID, messageID string) error {
+	msgID, _ := strconv.Atoi(messageID)
+	_, err := a.bot.Request(tgbotapi.NewDeleteMessage(chatIDFrom(chatID), msgID))
+	if err != nil && !strings.Contains(err.Error(), "message to delete not found") {
+		return a.apiErr("telegram: delete", err)
+	}
+	return nil
+}
+
+// apiErr keeps what Telegram said about trying again.
+func (a *Adapter) apiErr(prefix string, err error) error {
+	var te *tgbotapi.Error
+	text := prefix + ": " + a.redact(err.Error())
+	if !errors.As(err, &te) {
+		return errors.New(text)
+	}
+	return &platform.APIError{Text: text, RetryAfter: time.Duration(te.RetryAfter) * time.Second, Refused: te.Code == http.StatusBadRequest}
 }
 
 // SendDocument sends data as a file, without a sound: it belongs to a message
@@ -363,7 +351,7 @@ func (a *Adapter) SendDocument(chatID, name string, data []byte) error {
 	doc := tgbotapi.NewDocument(chatIDFrom(chatID), tgbotapi.FileBytes{Name: name, Bytes: data})
 	doc.DisableNotification = true
 	if _, err := a.bot.Send(doc); err != nil {
-		return a.redactErr("telegram: send file", err)
+		return a.apiErr("telegram: send file", err)
 	}
 	return nil
 }
@@ -374,7 +362,7 @@ func (a *Adapter) RemoveKeyboard(chatID, messageID string) error {
 	none := tgbotapi.InlineKeyboardMarkup{InlineKeyboard: [][]tgbotapi.InlineKeyboardButton{}}
 	_, err := a.bot.Request(tgbotapi.NewEditMessageReplyMarkup(chatIDFrom(chatID), msgID, none))
 	if err != nil && !strings.Contains(err.Error(), "message is not modified") {
-		return a.redactErr("telegram: remove buttons", err)
+		return a.apiErr("telegram: remove buttons", err)
 	}
 	return nil
 }
@@ -387,30 +375,17 @@ func (a *Adapter) AnswerCallback(callbackID, text string) error {
 	return nil
 }
 
-// SetReaction calls Telegram's setMessageReaction directly — the
-// telegram-bot-api library has no typed wrapper for this Bot API 7.0+
-// endpoint, so this is a small raw HTTP call instead of a library method.
+// SetReaction puts one emoji on a message, in place of the one before. The
+// library has no call for it (Bot API 7.0). Telegram allows a fixed list of
+// emoji: https://core.telegram.org/bots/api#reactiontypeemoji
 func (a *Adapter) SetReaction(chatID, messageID, emoji string) error {
-	msgID, _ := strconv.Atoi(messageID)
-	payload := map[string]any{
-		"chat_id":    chatIDFrom(chatID),
-		"message_id": msgID,
-		"reaction": []map[string]string{
-			{"type": "emoji", "emoji": emoji},
-		},
-	}
-	body, err := json.Marshal(payload)
+	list, err := json.Marshal([]map[string]string{{"type": "emoji", "emoji": emoji}})
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/setMessageReaction", a.token)
-	resp, err := a.http.Post(url, "application/json", strings.NewReader(string(body)))
+	_, err = a.bot.MakeRequest("setMessageReaction", tgbotapi.Params{"chat_id": chatID, "message_id": messageID, "reaction": string(list)})
 	if err != nil {
-		return a.redactErr("telegram: setMessageReaction request", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("telegram: setMessageReaction HTTP %d (emoji=%q — Telegram only allows a fixed reaction list)", resp.StatusCode, emoji)
+		return a.apiErr("telegram: reaction "+emoji, err)
 	}
 	return nil
 }

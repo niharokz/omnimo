@@ -35,7 +35,11 @@ func (f *fakeChat) SendText(_, text string, _ *platform.Keyboard, silent bool) (
 	f.silent = append(f.silent, silent)
 	return platform.Message{MessageID: "5"}, f.do("text", text)
 }
-func (f *fakeChat) EditText(_, id, text string) error           { return f.do("edit", id+" "+text) }
+func (f *fakeChat) EditText(_, id, text string, _ *platform.Keyboard) error {
+	return f.do("edit", id+" "+text)
+}
+func (f *fakeChat) DeleteMessage(_, id string) error            { return f.do("delete", id) }
+func (f *fakeChat) SetReaction(_, id, emoji string) error       { return f.do("react", id+" "+emoji) }
 func (f *fakeChat) SendDocument(_, name string, _ []byte) error { return f.do("file", name) }
 func (f *fakeChat) RemoveKeyboard(_, id string) error           { return f.do("bare", id) }
 func (f *fakeChat) AnswerCallback(string, string) error         { return nil }
@@ -95,7 +99,7 @@ func TestTelegramNotReachable(t *testing.T) {
 	c.waitUntil = time.Time{}
 	chat.down["file"] = true // the file does not go: no buttons either
 	c.pass()
-	if got := strings.Join(chat.log, ","); got != "text one" {
+	if got := strings.Join(chat.log, ","); got != "text ⚠️ one" {
 		t.Fatalf("sent %q", got)
 	}
 	chat.down["file"] = false
@@ -107,7 +111,7 @@ func TestTelegramNotReachable(t *testing.T) {
 	c.pass()
 	c.pass()
 	start().pass() // a restart
-	if got := strings.Join(chat.log, ","); got != "text one,file changes.txt,text two,text three" {
+	if got := strings.Join(chat.log, ","); got != "text ⚠️ one,file changes.txt,text 🚀 two,text ⚠️ three" {
 		t.Errorf("each once, in order; sent %q", got)
 	}
 }
@@ -142,14 +146,14 @@ func TestBrokenOffersAreNotShown(t *testing.T) {
 	}
 	put(t, dir, 7, "notice", "good", nil)
 	start().pass()
-	if got := strings.Join(chat.log, ","); got != "text good" {
+	if got := strings.Join(chat.log, ","); got != "text ⚠️ good" {
 		t.Errorf("sent %q", got)
 	}
 }
 
 // This package must stay out of the AI's reach.
 func TestNoAIImport(t *testing.T) {
-	for _, name := range []string{"approve.go", "report.go", "command.go"} {
+	for _, name := range []string{"approve.go", "card.go", "command.go", "look.go", "report.go"} {
 		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatal(err)

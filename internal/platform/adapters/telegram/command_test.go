@@ -105,7 +105,7 @@ func TestCommandWithoutRelay(t *testing.T) {
 		w.do()
 		tg.say("/restart kronos")
 		waitFor(t, "a reply", func() bool { return len(tg.all("sendMessage")) == i+1 })
-		if m := tg.all("sendMessage")[i].text; !strings.HasPrefix(m, w.reply) || !strings.HasSuffix(m, "Nothing was done.") {
+		if m := tg.all("sendMessage")[i].text; !strings.HasPrefix(m, "⚠️ "+w.reply) || !strings.HasSuffix(m, "Nothing was done.") {
 			t.Errorf("%q", m)
 		}
 	}
@@ -174,7 +174,7 @@ func TestFileFromRelay(t *testing.T) {
 	offerWith(t, dir, "1798160070559011105", "notice", "the last", "", nil)
 	waitFor(t, "the last one", func() bool { return len(tg.all("sendMessage")) == 2 })
 	m, d := tg.all("sendMessage"), tg.all("sendDocument")
-	if len(d) != 1 || d[0].file != "From-Claude-report.md: # hi" || m[0].text != "From Claude: report.md, 1 KB" || m[0].markup != "" || m[1].text != "the last" {
+	if len(d) != 1 || d[0].file != "From-Claude-report.md: # hi" || m[0].text != "🤖 Claude: report.md, 1 KB" || m[0].markup != "" || m[1].text != "⚠️ the last" {
 		t.Errorf("messages %+v, files %+v", m, d)
 	}
 }
@@ -198,19 +198,19 @@ func TestALinkOfItsOwn(t *testing.T) {
 		units, free := utf16.Encode([]rune(m.text)), ""
 		at := 0
 		for _, x := range e {
-			if x.Type != "pre" || x.Length <= 0 {
+			if x.Type != "code" || x.Length <= 0 {
 				t.Errorf("entity %+v", x)
 			}
 			free += string(utf16.Decode(units[at:x.Offset]))
 			at = x.Offset + x.Length
 		}
 		free += string(utf16.Decode(units[at:]))
-		want := ""
+		want := "✅ kshan 1.1.0 is ready 😀, see \n\nOpen for 60 minutes. Not  here\n b"
 		if i == 0 {
-			want = link + "\n"
+			want = "✅ kshan 1.1.0 is ready 😀, see \n" + link + "\nOpen for 60 minutes. Not  here\n b"
 		}
-		if m.text != text || free != want || m.noPreview != "true" {
-			t.Errorf("message %d: outside the blocks %q", i, free)
+		if m.text != strings.Replace(text, "✓", "✅", 1) || free != want || m.noPreview != "true" {
+			t.Errorf("message %d: outside the code %q", i, free)
 		}
 	}
 	if !regexp.MustCompile(`"text":"Deploy"`).MatchString(tg.all("sendMessage")[1].markup) {

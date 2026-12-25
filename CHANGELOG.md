@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4.0 - 2026-12-25
+
+Messages of relay look friendly: one message for each job that changes by itself, short results with buttons, no grey boxes.
+
+- **Cards.** A test, its offer, the deploy and the release of the phone app are one message, edited in place without a
+  sound, at most every 5 seconds. At the end it goes, and one short message comes: Download, Go back, Logs, Try again.
+  These buttons are the commands `/link`, `/back`, `/logs` and `/offer`, with the same checks and the same question.
+- **Your commands** get 👀 at once, then 👍 or 👎. The command and its answer go 10 minutes later. Results, failures,
+  open questions, warnings and files stay.
+- **Offers are shorter.** Names of files and the time limit are under Details. Every warning stays, with ⚠️.
+- **Normal text** instead of code blocks. Only a word that could become a link, a mention or a command is inline code.
+- **One emoji at the start**, always with the same meaning: 🧪 test, 🔨 build, 🚀 offer, ✅ good, ❌ failed, ⏳ waits,
+  ↩️ went back, ⚠️ warning.
+- **An update of relay or Omnimo** shows the minutes that are left for "It works".
+- "Too many requests" from Telegram: Omnimo waits as long as it says, and nothing is lost. When an edit, a delete or a
+  reaction fails, the result comes as a normal message.
+- Works with an older relay as before: it has no cards, so each deploy has its progress message. No new setting.
+
 ## 1.3.0 - 2026-12-25
 
 New commands for relay: /apps, /link, /back, /offer, /restart, /logs and /clean, only for you and without AI.

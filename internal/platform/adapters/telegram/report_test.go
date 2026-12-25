@@ -110,8 +110,8 @@ func TestLongDetailsAndARefusal(t *testing.T) {
 	}
 }
 
-// Nothing in relay's text may become a link: it goes as one "pre" block,
-// unchanged, whatever is in it, and without a preview.
+// Nothing in relay's text may become a link: every word that could be one is
+// code. More than Telegram looks at (100 parts): all of it is. No preview.
 func TestNoLinks(t *testing.T) {
 	tg, dir, _ := startBot(t, "42")
 	text := "README.md build.sh https://x.org @you #tag /cmd <b>*x*_y_`z` & 😀 हि\n" + strings.Repeat("notes.md 😀\n", 600)
@@ -127,11 +127,20 @@ func TestNoLinks(t *testing.T) {
 		if err := json.Unmarshal([]byte(m.entities), &e); err != nil {
 			t.Fatal(err)
 		}
-		if n := len(utf16.Encode([]rune(m.text))); len(e) != 1 || e[0].Type != "pre" || e[0].Offset != 0 || e[0].Length != n || m.noPreview != "true" {
-			t.Errorf("entities %+v for %d units, no preview: %q", e, n, m.noPreview)
+		units, free, at := utf16.Encode([]rune(m.text)), "", 0
+		for _, x := range e {
+			if x.Type != "code" {
+				t.Errorf("entity %+v", x)
+			}
+			free += string(utf16.Decode(units[at:x.Offset]))
+			at = x.Offset + x.Length
+		}
+		free += string(utf16.Decode(units[at:]))
+		if strings.ContainsAny(free, "./@#`") || len(e) > 100 || m.noPreview != "true" {
+			t.Errorf("%d entities, outside of them %q, no preview: %q", len(e), free, m.noPreview)
 		}
 	}
-	if got.String() != text {
+	if got.String() != "🚀 "+text {
 		t.Error("the text was changed")
 	}
 }
@@ -153,7 +162,7 @@ func TestStatusCommand(t *testing.T) {
 	putFile(t, dir, ".status", fmt.Sprintf("v=1\ntime=%d\nzone=+0000\nnow=build kshan 0.0.9 %d\n", now, now-130))
 	tg.say("/status")
 	waitFor(t, "the status", func() bool { return len(tg.all("sendMessage")) == 1 })
-	if m := tg.all("sendMessage")[0]; !strings.HasPrefix(m.text, "Now: building kshan 0.0.9 (2m 1") || !strings.HasSuffix(m.text, "\nWaiting: nothing") {
+	if m := tg.all("sendMessage")[0]; !strings.HasPrefix(m.text, "🔨 Now: building kshan 0.0.9 (2m 1") || !strings.HasSuffix(m.text, "\nWaiting: nothing") {
 		t.Errorf("%q", m.text)
 	}
 	// a stranger, another allowed user, and me in a group: the usual refusal
@@ -199,7 +208,7 @@ func TestProgressThroughTelegram(t *testing.T) {
 	step(1, "")
 	waitFor(t, "the message", func() bool { return len(tg.all("sendMessage")) == 1 })
 	first := tg.all("sendMessage")[0]
-	if !strings.Contains(first.text, "▸ backup") || first.silent != "true" || !strings.Contains(first.entities, "pre") {
+	if !strings.Contains(first.text, "▸ backup") || first.silent != "true" || strings.Contains(first.entities, "pre") {
 		t.Errorf("%+v", first)
 	}
 	step(2, "")
@@ -207,10 +216,10 @@ func TestProgressThroughTelegram(t *testing.T) {
 	step(3, fmt.Sprintf("result=live\nended=%d\n", start+9))
 	waitFor(t, "the end", func() bool {
 		e := tg.all("editMessageText")
-		return strings.HasPrefix(e[len(e)-1].text, "kronos 1.2.9 · ✓ live · 9s\n✓ backup\n✓ build\n✓ start")
+		return strings.HasPrefix(e[len(e)-1].text, "✅ kronos 1.2.9 · live · 9s\n✓ backup\n✓ build\n✓ start")
 	})
 	for _, e := range tg.all("editMessageText") {
-		if e.edited != fmt.Sprint(first.message) || !strings.Contains(e.entities, "pre") || e.noPreview != "true" {
+		if e.edited != fmt.Sprint(first.message) || strings.Contains(e.entities, "pre") || e.noPreview != "true" {
 			t.Errorf("edit %+v", e)
 		}
 	}

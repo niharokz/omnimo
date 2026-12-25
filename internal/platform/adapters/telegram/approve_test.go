@@ -229,8 +229,8 @@ func TestOfferIsShownAndAnswered(t *testing.T) {
 			t.Errorf("message %d: chat %s, buttons %q", i, m.chat, m.markup)
 		}
 	}
-	if got.String() != text {
-		t.Error("the text is not exactly relay's text")
+	if got.String() != "🚀 "+text {
+		t.Error("the text is not exactly relay's text, after the one sign")
 	}
 	docs := tg.all("sendDocument")
 	if len(docs) != 1 || docs[0].file != "changes.txt: +evil" || docs[0].message > msgs[0].message {
@@ -308,7 +308,7 @@ func TestExpiredAndSecondQuestion(t *testing.T) {
 	putOffer(t, dir, id, "offer", time.Now().Add(-time.Second), "too late", "")
 	putOffer(t, dir, second, "confirm", time.Now().Add(time.Hour), "second question", "")
 	waitFor(t, "the second question", func() bool { return len(tg.all("sendMessage")) == 1 })
-	if m := tg.all("sendMessage")[0]; m.text != "second question" || !strings.Contains(m.markup, "Yes, deploy") {
+	if m := tg.all("sendMessage")[0]; m.text != "⚠️ second question" || !strings.Contains(m.markup, "Yes, deploy") {
 		t.Errorf("sent %+v", m)
 	}
 	tg.tap(me, me, "private", button(id, "d", code))

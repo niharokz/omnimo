@@ -5,7 +5,11 @@
 // package, register it in the registry, done.
 package platform
 
-import "context"
+import (
+	"context"
+	"errors"
+	"time"
+)
 
 // Button is one tappable inline button. CallbackData follows the existing
 // "<namespace>:<action>:<id>" convention (e.g. "dl:pause:ab12cd34").
@@ -87,6 +91,31 @@ type Adapter interface {
 	// Telegram's client-side loading spinner). text is an optional short
 	// toast shown to the user; may be ignored by platforms without one.
 	AnswerCallback(callbackID, text string) error
+}
+
+// APIError is what a platform answered to a call that it did not take. An
+// error of another type means that nothing arrived, or no answer came.
+type APIError struct {
+	Text       string        // for a log: no token in it
+	RetryAfter time.Duration // "too many requests": how long to wait; 0 = it was something else
+	Refused    bool          // trying the same again changes nothing: the message is gone, too old, …
+}
+
+func (e *APIError) Error() string { return e.Text }
+
+// WaitFor returns how long the platform wants to hear nothing; 0 = it did not say so.
+func WaitFor(err error) time.Duration {
+	var e *APIError
+	if errors.As(err, &e) {
+		return e.RetryAfter
+	}
+	return 0
+}
+
+// Refused reports whether the platform said no for good.
+func Refused(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Refused
 }
 
 // ErrNotImplemented is returned by stub adapters (Discord, LINE) for this

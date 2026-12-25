@@ -82,7 +82,8 @@ relay, the build and deploy tool on the host, can ask on Telegram before it puts
 an app live. Omnimo is only the messenger.
 
 A message has what you need to decide; **Details** sends the full changelog, file list and config
-change. After Deploy one message shows the steps, and the result comes as its own message. `/status`
+change. With relay 1.2.0 or newer a whole job, from the test to the result, is one message that changes by
+itself; at the end one short message stays, with buttons for what you may want next. `/status`
 says what relay does now, what waits, and how the last deploy and test ended.
 
 With relay 1.1.0 or newer, more commands go to relay: `/apps`, `/link`, `/back`, `/offer`, `/restart`,

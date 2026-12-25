@@ -1,7 +1,7 @@
 // Package approve shows relay's deploy offers in Telegram and passes the
 // owner's tap back to relay. relay (a separate program on the host) decides
-// and deploys; this package only sends relay's text exactly as given, and
-// writes one small answer file per tap.
+// and deploys; this package only shows relay's words (look.go says how), and
+// writes one small answer file per tap. A job is one message: card.go.
 //
 // It is plain code on purpose: it imports no AI package, and the AI has no
 // way in. An approval is a button tap, checked here, before any other
@@ -24,12 +24,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"gitlab.com/niharokz/omnimo/internal/config"
 	"gitlab.com/niharokz/omnimo/internal/platform"
 )
 
 const (
+	sinceFile  = ".cards"
 	prefix     = "rl:" // callback data: rl:<id>:<d|c|i>:<code>, 57 of Telegram's 64 bytes
 	oneMessage = 4000  // bytes; longer Details come as a file
 	maxText    = 64 << 10
@@ -49,7 +51,9 @@ var (
 // Chat is what this package needs of a platform; only Telegram has it.
 type Chat interface {
 	SendText(chatID, text string, kb *platform.Keyboard, silent bool) (platform.Message, error)
-	EditText(chatID, messageID, text string) error
+	EditText(chatID, messageID, text string, kb *platform.Keyboard) error
+	DeleteMessage(chatID, messageID string) error
+	SetReaction(chatID, messageID, emoji string) error
 	SendDocument(chatID, name string, data []byte) error
 	RemoveKeyboard(chatID, messageID string) error
 	AnswerCallback(callbackID, text string) error
@@ -62,6 +66,7 @@ type Courier struct {
 	offers, answers string
 
 	mu        sync.Mutex      // one tap or one pass at a time
+	known     map[string]bool // looked at since the start
 	shown     map[string]bool // sent by this process, even if the note of it could not be kept
 	fileSent  map[string]bool // its file went out, the text did not yet
 	answered  map[string]bool
@@ -69,7 +74,15 @@ type Courier struct {
 	waitUntil time.Time
 	lastAsk   int64 // the id of the last command (command.go)
 
-	// The progress messages (report.go): only the goroutine of progressPass uses these.
+	// The cards (card.go) and your commands (command.go), under mu like the offers.
+	cards    map[string]*held
+	asked    map[string]*asked
+	trials   map[string]*trial
+	since    time.Time // from when on cards are shown: what ended before is known
+	noted    bool      // the notes of the process before were read
+	newRelay bool
+
+	// The progress messages of a relay before 1.2.0 (report.go): only the goroutine of progressPass uses these.
 	live        map[string]*live
 	badProgress map[string]bool
 	lastEdit    time.Time
@@ -90,7 +103,8 @@ func newCourier(cfg *config.Config, chat Chat) *Courier {
 	return &Courier{
 		cfg: cfg, chat: chat,
 		offers: filepath.Join(dir, "offers"), answers: filepath.Join(dir, "answers"),
-		shown: map[string]bool{}, fileSent: map[string]bool{}, answered: map[string]bool{}, complain: map[string]bool{},
+		known: map[string]bool{}, shown: map[string]bool{}, fileSent: map[string]bool{}, answered: map[string]bool{}, complain: map[string]bool{},
+		cards: map[string]*held{}, asked: map[string]*asked{}, trials: map[string]*trial{},
 		live: map[string]*live{}, badProgress: map[string]bool{},
 	}
 }
@@ -111,7 +125,10 @@ func (c *Courier) Start(ctx context.Context) {
 	}
 	log.Printf("approve: on, deploy offers from %s", c.offers)
 	go every(ctx, time.Duration(max(c.cfg.OutboxPollSeconds(), 1))*time.Second, func(time.Time) { c.pass() })
-	go every(ctx, time.Second, func(time.Time) { c.progressPass(time.Now()) })
+	go every(ctx, time.Second, func(now time.Time) {
+		c.cardPass(now)
+		c.progressPass(now)
+	})
 }
 
 func every(ctx context.Context, d time.Duration, do func(time.Time)) {
@@ -150,6 +167,10 @@ type offer struct {
 	code    string
 	expires time.Time
 	text    string
+	say     string // the short form of text, from relay 1.2.0 on
+	card    string // the job it belongs to
+	re      string // the command that it answers
+	old     bool   // only for an Omnimo that has no cards: its news is in a card
 	changes []byte // changes.txt, or nil
 	silent  bool   // no sound
 	details bool   // there is a details.txt for the button Details
@@ -162,6 +183,50 @@ type offer struct {
 // hasButtons: Deploy and Cancel. A notice can have Details alone.
 func (o offer) hasButtons() bool { return o.kind != "notice" }
 func (o offer) isLate() bool     { return !time.Now().Before(o.expires) }
+
+// words is the message: relay's short form when there is one.
+func (o offer) words(now time.Time) string {
+	text := o.text
+	if o.say != "" {
+		text = o.say
+	}
+	switch {
+	case o.isTrial():
+		return look(strings.TrimRight(text, "\n"), eWait) + "\n" + left(o.expires.Sub(now))
+	case o.kind == "offer":
+		return look(text, eOffer)
+	case o.kind == "confirm":
+		return look(text, eWarn)
+	case o.fileName != "" && strings.HasPrefix(text, "From Claude: "):
+		return eClaude + strings.TrimPrefix(text, "From")
+	case o.re != "" || o.fileName != "":
+		return look(text, eGood)
+	}
+	return look(text, eWarn)
+}
+
+func (o offer) keyboard(id string) *platform.Keyboard {
+	var row []platform.Button
+	if o.hasButtons() {
+		row = append(row, platform.Button{Label: o.yes, CallbackData: prefix + id + ":d:" + o.code})
+		if o.details { // between the two, so the thumb does not slip from one to the other
+			row = append(row, platform.Button{Label: "Details", CallbackData: prefix + id + ":i:" + o.code})
+		}
+		row = append(row, platform.Button{Label: o.no, CallbackData: prefix + id + ":c:" + o.code})
+	} else if o.details {
+		row = append(row, platform.Button{Label: "Details", CallbackData: prefix + id + ":i:" + o.code})
+	}
+	if row == nil {
+		return nil
+	}
+	return &platform.Keyboard{Rows: [][]platform.Button{row}}
+}
+
+// trial is the open question of relay-updater, with the minutes in it.
+type trial struct {
+	message, text string
+	at            time.Time
+}
 
 func (c *Courier) load(id string) (offer, error) {
 	var o offer
@@ -203,6 +268,16 @@ func (c *Courier) load(id string) (offer, error) {
 	if o.text = string(text); strings.TrimSpace(o.text) == "" {
 		return o, errors.New("no text")
 	}
+	if say, err := readSmall(filepath.Join(dir, "say"), maxText); err == nil && strings.TrimSpace(string(say)) != "" && units(string(say)) <= maxSay {
+		o.say = strings.TrimSpace(string(say))
+	}
+	o.old = kv["old"] == "1"
+	if idRe.MatchString(kv["card"]) {
+		o.card = kv["card"]
+	}
+	if idRe.MatchString(kv["re"]) {
+		o.re = kv["re"]
+	}
 	st, err := os.Lstat(filepath.Join(dir, "details.txt"))
 	o.details = err == nil && st.Mode().IsRegular() && codeRe.MatchString(o.code)
 	o.changes, err = readSmall(filepath.Join(dir, "changes.txt"), maxChanges)
@@ -220,6 +295,8 @@ func (c *Courier) load(id string) (offer, error) {
 	}
 	return o, nil
 }
+
+func units(s string) int { return len(utf16.Encode([]rune(s))) } // as Telegram counts
 
 func readSmall(path string, limit int64) ([]byte, error) {
 	if st, err := os.Lstat(path); err != nil {
@@ -254,6 +331,7 @@ func (c *Courier) pass() {
 	if err != nil || to == "" || time.Now().Before(c.waitUntil) {
 		return
 	}
+	c.readNotes()
 	there := map[string]bool{}
 	for _, e := range entries {
 		id := e.Name()
@@ -261,7 +339,9 @@ func (c *Courier) pass() {
 			continue
 		}
 		there[id] = true
-		if _, err := os.Lstat(c.sentFile(id)); err == nil || c.shown[id] {
+		sent, sentErr := readSmall(c.sentFile(id), 32)
+		isSent := sentErr == nil || c.shown[id]
+		if isSent && (len(sent) == 0 || c.known[id]) {
 			continue
 		}
 		o, err := c.load(id)
@@ -272,14 +352,22 @@ func (c *Courier) pass() {
 			}
 			continue
 		}
+		if isSent { // by the process before this one
+			c.known[id] = true
+			if o.isTrial() {
+				c.trials[id] = &trial{message: string(sent)}
+			}
+			continue
+		}
 		if o.isLate() {
 			continue
 		}
 		if err := c.show(to, id, o); err != nil {
 			log.Printf("approve: %s was not sent, trying again later: %v", id, err)
-			c.waitUntil = time.Now().Add(retryAfter)
+			c.hush(err, time.Now())
 			return
 		}
+		c.known[id] = true
 	}
 	c.tidy(to, there)
 }
@@ -296,6 +384,10 @@ func (c *Courier) show(to, id string, o offer) error {
 	defer os.Remove(note.Name()) // after the rename there is nothing left to remove
 	defer note.Close()
 
+	if o.old && c.hasCards() {
+		c.shown[id] = true
+		return os.Rename(note.Name(), c.sentFile(id))
+	}
 	name, data := "changes.txt", o.changes
 	if o.file != nil {
 		name, data = o.fileName, o.file
@@ -306,27 +398,22 @@ func (c *Courier) show(to, id string, o offer) error {
 		}
 		c.fileSent[id] = true
 	}
-	var row []platform.Button
-	if o.hasButtons() {
-		row = append(row, platform.Button{Label: o.yes, CallbackData: prefix + id + ":d:" + o.code},
-			platform.Button{Label: o.no, CallbackData: prefix + id + ":c:" + o.code})
-	}
-	if o.details {
-		row = append(row, platform.Button{Label: "Details", CallbackData: prefix + id + ":i:" + o.code})
-	}
-	var kb *platform.Keyboard
-	if row != nil {
-		kb = &platform.Keyboard{Rows: [][]platform.Button{row}}
-	}
-	msg, err := c.chat.SendText(to, o.text, kb, o.silent)
+	now := time.Now()
+	kb, text := o.keyboard(id), o.words(now)
+	message, cid, err := c.place(to, id, o, text, kb)
 	if err != nil {
 		return err
 	}
 	c.shown[id] = true
 	delete(c.fileSent, id)
 	log.Printf("approve: sent %s (%s)", id, o.kind)
+	if o.isTrial() {
+		c.trials[id] = &trial{message: message, text: text, at: now}
+	}
 	if kb != nil {
-		_, err = note.WriteString(msg.MessageID)
+		_, err = note.WriteString(message)
+	} else if o.file == nil && !isTrouble(text) {
+		c.reply(o.re, message)
 	}
 	if err == nil {
 		err = os.Rename(note.Name(), c.sentFile(id))
@@ -334,7 +421,81 @@ func (c *Courier) show(to, id string, o offer) error {
 	if err != nil {
 		log.Printf("approve: %s was sent, but that could not be noted: %v", id, err)
 	}
+	if h := c.cards[cid]; h != nil && !o.hasButtons() { // the updater's last word: its card can go
+		c.over(to, cid, h, h.message, text)
+	}
 	return nil
+}
+
+// place puts a message into the chat. An offer or a question of a job becomes
+// the job's card, by an edit; when that does not go, it is a new message, with
+// a sound. It returns the message and the card.
+func (c *Courier) place(to, id string, o offer, text string, kb *platform.Keyboard) (message, cid string, err error) {
+	cid = o.card
+	if m := newState.FindStringSubmatch(o.text); m != nil && !o.hasButtons() {
+		cid = c.updateCard(m[1])
+	} else if o.isTrial() {
+		cid = c.updateCard(firstWord(o.text))
+	}
+	var h *held
+	old := ""
+	if cid != "" && o.hasButtons() {
+		h = c.hold(cid)
+		old = h.message
+	}
+	if old != "" && units(text) <= maxSay {
+		if err = c.chat.EditText(to, old, text, kb); err == nil {
+			message, old = old, ""
+		} else if platform.WaitFor(err) > 0 {
+			return "", cid, err
+		} else {
+			log.Printf("approve: %s comes as a new message: %v", id, err)
+		}
+	}
+	if message == "" {
+		msg, err := c.chat.SendText(to, text, kb, o.silent)
+		if err != nil {
+			return "", cid, err
+		}
+		message = msg.MessageID
+	}
+	if h != nil {
+		h.message, h.as, h.text, h.at, h.gone = message, id, text, time.Now(), false
+		if old != "" {
+			h.extra = append(h.extra, c.drop(to, []string{old}, text)...)
+		}
+		c.keep(cid, h)
+	}
+	return message, cid, nil
+}
+
+// readNotes: what the process before this one knew about cards and commands.
+func (c *Courier) readNotes() {
+	if c.noted {
+		return
+	}
+	c.noted, c.since = true, time.Now()
+	if data, err := readSmall(filepath.Join(c.answers, sinceFile), 32); err == nil && !unix(string(data)).IsZero() {
+		c.since = unix(string(data))
+	}
+	entries, _ := os.ReadDir(c.answers)
+	for _, e := range entries {
+		if id, ok := strings.CutSuffix(e.Name(), ".card"); ok && idRe.MatchString(id) {
+			c.hold(id)
+		} else if id, ok := strings.CutSuffix(e.Name(), ".cmd"); ok && idRe.MatchString(id) {
+			c.loadAsked(id)
+		}
+	}
+}
+
+// reused: is that message something else by now, another question or the live card.
+func (c *Courier) reused(id, message string) bool {
+	for _, h := range c.cards {
+		if h.message == message {
+			return h.as != id
+		}
+	}
+	return false
 }
 
 func (c *Courier) tidy(to string, there map[string]bool) {
@@ -344,14 +505,14 @@ func (c *Courier) tidy(to string, there map[string]bool) {
 		if !ok || !idRe.MatchString(id) || there[id] {
 			continue
 		}
-		if data, err := readSmall(c.sentFile(id), 32); err == nil && len(data) > 0 && !c.answered[id] {
+		if data, err := readSmall(c.sentFile(id), 32); err == nil && len(data) > 0 && !c.answered[id] && !c.reused(id, string(data)) {
 			if err := c.chat.RemoveKeyboard(to, string(data)); err != nil {
 				log.Printf("approve: the buttons of %s stay, they do nothing: %v", id, err)
 			}
 		}
 		_ = os.Remove(c.sentFile(id))
 	}
-	for _, m := range []map[string]bool{c.shown, c.fileSent, c.answered, c.complain} {
+	for _, m := range []map[string]bool{c.known, c.shown, c.fileSent, c.answered, c.complain} {
 		for id := range m {
 			if !there[id] {
 				delete(m, id)
@@ -363,7 +524,9 @@ func (c *Courier) tidy(to string, there map[string]bool) {
 // ── chat → relay ─────────────────────────────────────────────────────────
 
 // Owns reports whether a tap is on one of these buttons.
-func Owns(data string) bool { return strings.HasPrefix(data, prefix) }
+func Owns(data string) bool {
+	return strings.HasPrefix(data, prefix) || strings.HasPrefix(data, commandPrefix)
+}
 
 // Tap handles a tap on a button that Owns said yes to.
 func (c *Courier) Tap(cb platform.Callback) {
@@ -380,6 +543,12 @@ func (c *Courier) tap(cb platform.Callback) string {
 	if !c.mine(cb.UserID, cb.ChatID, cb.Private) {
 		log.Printf("approve: refused a tap of user id=%s in chat %s", cb.UserID, cb.ChatID)
 		return "Not allowed."
+	}
+	if m := commandRe.FindStringSubmatch(cb.Data); m != nil { // [ Download ] is /link
+		if text := c.command(m[1], []string{m[2]}, time.Now(), ""); text != "" {
+			return text
+		}
+		return "/" + m[1] + " " + m[2]
 	}
 	m := dataRe.FindStringSubmatch(cb.Data)
 	if m == nil {
@@ -403,7 +572,7 @@ func (c *Courier) tap(cb platform.Callback) string {
 		return "This offer is no longer valid."
 	}
 	if m[2] == "i" {
-		return c.sendDetails(cb.ChatID, id)
+		return c.sendDetails(cb.ChatID, id, o)
 	}
 	if err := writeAnswer(file, fmt.Sprintf("id=%s\ncode=%s\nanswer=%s\n", id, o.code, answer)); err != nil {
 		log.Printf("approve: the answer to %s could not be written: %v", id, err)
@@ -411,10 +580,16 @@ func (c *Courier) tap(cb platform.Callback) string {
 	}
 	c.answered[id] = true
 	log.Printf("approve: %s: %s", id, answer)
+	s, serr := c.readStatus()
+	busy := serr == nil && s.deploys(time.Now())
+	if c.hasCards() {
+		c.tapped(cb, id, o, answer, busy)
+		return ""
+	}
 	if err := c.chat.RemoveKeyboard(cb.ChatID, cb.MessageID); err != nil {
 		log.Printf("approve: %v", err)
 	}
-	if s, err := c.readStatus(); err == nil && s.deploys(time.Now()) {
+	if busy {
 		return "Waiting: another deploy is running"
 	}
 	if answer == "cancel" {
@@ -423,16 +598,44 @@ func (c *Courier) tap(cb platform.Callback) string {
 	return "Passed on to relay: " + o.yes
 }
 
+// tapped says in the message itself that your tap arrived. relay changes it
+// again when it has read it.
+func (c *Courier) tapped(cb platform.Callback, id string, o offer, answer string, busy bool) {
+	word, tail := o.yes, ": passed on to Relay"
+	if answer == "cancel" {
+		word = o.no
+	}
+	if busy {
+		tail = ": waits for the deploy that runs now"
+	}
+	text := headline(o.words(time.Now())) + "\n" + eWait + " " + word + tail
+	if err := c.chat.EditText(cb.ChatID, cb.MessageID, text, nil); err != nil {
+		log.Printf("approve: %v", err)
+		if err := c.chat.RemoveKeyboard(cb.ChatID, cb.MessageID); err != nil {
+			log.Printf("approve: %v", err)
+		}
+		return
+	}
+	if _, h := c.byOffer(id); h != nil {
+		h.text = text
+	}
+}
+
 // sendDetails shows details.txt as relay wrote it. Nothing is written: the
 // offer stays as it is, and relay does not hear of it.
-func (c *Courier) sendDetails(to, id string) string {
+func (c *Courier) sendDetails(to, id string, o offer) string {
 	text, err := readSmall(filepath.Join(c.offers, id, "details.txt"), maxChanges)
 	switch {
 	case err != nil:
 	case strings.TrimSpace(string(text)) == "":
 		return "There are no details."
 	case len(text) <= oneMessage:
-		_, err = c.chat.SendText(to, string(text), nil, true)
+		var msg platform.Message
+		if msg, err = c.chat.SendText(to, string(text), nil, true); err == nil && o.card != "" {
+			h := c.hold(o.card)
+			h.extra = append(h.extra, msg.MessageID) // it goes with the card
+			c.keep(o.card, h)
+		}
 	default:
 		err = c.chat.SendDocument(to, "details.txt", text)
 	}
