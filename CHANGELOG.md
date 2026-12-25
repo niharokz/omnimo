@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 - 2026-12-25
+
+New commands for relay: /apps, /link, /back, /offer, /restart, /logs and /clean, only for you and without AI.
+
+- **The commands** are passed on as one small file, `answers/<id>.ask`: a fixed word and the name of an
+  app, never free text. relay checks it again, does it, and asks once more before it changes something.
+  When relay is silent for more than 60 seconds, or too old, nothing is passed on and the answer says so.
+- **Words on buttons** can come from relay, for example "Release", or "It works" and "Go back".
+- **Files from relay**: a log, or a report "From Claude", comes as a document with a message without buttons.
+- **A link can be tapped** when it stands alone on a line of a message without buttons. Everything else
+  in relay's texts stays plain text, without a preview.
+- Works with an older relay as before. No new setting, folder, port or token. Add the new lines to your
+  own `persona/omnimo.md` if you want them in `/help`.
+
 ## 1.2.0
 
 Deploy messages are short, a running deploy shows its steps in one message, and /status says what relay is doing.

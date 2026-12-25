@@ -6,7 +6,7 @@
 //
 // Each command's full handler chain lives in its own file (start.go,
 // nimo.go, note.go, event.go, done.go, download.go (Trove front-end), stats.go, status.go,
-// plaintext.go); this file holds only the Bot type itself, wiring, and the
+// relay.go, plaintext.go); this file holds only the Bot type itself, wiring, and the
 // cross-cutting bits every handler goes through (auth, the top-level
 // callback dispatcher, panic recovery). helpers.go and router.go hold
 // shared, stateless helpers used by more than one command file.
@@ -92,6 +92,7 @@ func (b *Bot) Start(ctx context.Context) error {
 		OnDownload:  b.recoverUpdate(b.handleDownload),
 		OnStats:     b.recoverUpdate(b.handleStats),
 		OnStatus:    b.recoverUpdate(b.handleStatus),
+		OnRelay:     b.recoverUpdate(b.handleRelay),
 		OnPlainText: b.recoverUpdate(b.handlePlainText),
 		OnUnknown:   b.recoverUpdate(b.handleUnknown),
 		OnCallback:  b.recoverCallback(b.handleCallback),

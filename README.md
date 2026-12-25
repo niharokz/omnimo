@@ -85,6 +85,10 @@ A message has what you need to decide; **Details** sends the full changelog, fil
 change. After Deploy one message shows the steps, and the result comes as its own message. `/status`
 says what relay does now, what waits, and how the last deploy and test ended.
 
+With relay 1.1.0 or newer, more commands go to relay: `/apps`, `/link`, `/back`, `/offer`, `/restart`,
+`/logs`, `/clean`. relay does them and answers; what changes something it asks once more. Only you can
+use them, in your private chat, and the AI sees none of it.
+
 1. In relay: `./build.sh approve on`. It makes the shared folder (`RELAY_APPROVE_DIR`, by default
    `relay-approve` in `DATA_PATH`), readable only by you. Do this **before** Omnimo starts with
    1.1.0, or Docker makes the folder as root and relay refuses it.
@@ -104,10 +108,12 @@ says what relay does now, what waits, and how the last deploy and test ended.
 /event --list|--add|--edit|--close|--delete|--confirm|--cancel
 /done [id] · /download [links] [--audio] [--history] · /stats · /help
 /status        what relay builds, tests and deploys (only you, in your private chat)
+/apps · /link <app> · /offer <app> · /back <app> · /restart <app> · /logs <app> · /clean
+               passed on to relay (only you, in your private chat)
 ```
 
 BotFather command list: see ARCHITECTURE.md. `/help` shows your own `persona/omnimo.md`, which an
-update never changes: add the `/status` line there yourself, or restore the default.
+update never changes: add the lines of `/status` and below there yourself, or restore the default.
 
 ## Development
 

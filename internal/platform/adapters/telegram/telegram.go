@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -163,6 +164,8 @@ func (a *Adapter) dispatch(ctx context.Context, upd tgbotapi.Update, h platform.
 			call(h.OnStats, ctx, base)
 		case "status":
 			call(h.OnStatus, ctx, base)
+		case "apps", "link", "back", "offer", "restart", "logs", "clean":
+			call(h.OnRelay, ctx, base)
 		default:
 			call(h.OnUnknown, ctx, base)
 		}
@@ -295,14 +298,42 @@ func literal(text string) []tgbotapi.MessageEntity {
 	return []tgbotapi.MessageEntity{{Type: "pre", Length: len(utf16.Encode([]rune(text)))}} // Telegram counts UTF-16
 }
 
+// linked is literal with one exception: a line that is an https address and
+// nothing else stays outside the "pre" blocks, so it can be tapped.
+func linked(text string) []tgbotapi.MessageEntity {
+	var out []tgbotapi.MessageEntity
+	from, at := 0, 0
+	block := func(to int) {
+		if to > from {
+			out = append(out, tgbotapi.MessageEntity{Type: "pre", Offset: from, Length: to - from})
+		}
+	}
+	for _, line := range strings.SplitAfter(text, "\n") {
+		n := len(utf16.Encode([]rune(line)))
+		if linkRe.MatchString(strings.TrimSuffix(line, "\n")) {
+			block(at)
+			from = at + n
+		}
+		at += n
+	}
+	block(at)
+	return out
+}
+
+var linkRe = regexp.MustCompile(`^https://[A-Za-z0-9./:_~%?=&-]+$`)
+
 // SendText is SendMessage for a text of another program: nothing in it
-// becomes a link, no preview appears. silent: without a sound.
+// becomes a link, but for a line of its own in a message without buttons; no
+// preview appears. silent: without a sound.
 func (a *Adapter) SendText(chatID, text string, kb *platform.Keyboard, silent bool) (platform.Message, error) {
 	var last platform.Message
 	chunks := splitMessage(text, telegramMaxChunk)
 	for i, chunk := range chunks {
 		msg := tgbotapi.NewMessage(chatIDFrom(chatID), chunk)
 		msg.Entities, msg.DisableWebPagePreview, msg.DisableNotification = literal(chunk), true, silent
+		if kb == nil {
+			msg.Entities = linked(chunk)
+		}
 		if markup := a.toInlineKeyboard(kb); markup != nil && i == len(chunks)-1 {
 			msg.ReplyMarkup = markup
 		}

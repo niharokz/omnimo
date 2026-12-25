@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.2.0)
+# omnimo — architecture (v1.3.0)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.
@@ -122,7 +122,7 @@ internal/
   filelock/                tiny flock(2) wrapper (copyable into Kronos/Natlas)
   outbox/                  outbox folder -> Telegram delivery; Write() for producers
   approve/                 approve.go: relay's deploy offers -> Telegram, the owner's tap -> answer file;
-                           report.go: progress messages and /status; no AI
+                           report.go: progress messages and /status; command.go: /apps /link … for relay; no AI
   trove/                   client for the Trove downloader API
   stats/                   host health report for /stats
   bot/                     one file per command; the only package that knows every piece
@@ -151,6 +151,7 @@ done.go       /done
 download.go   /download, /d: Trove front-end, status lines, buttons, dl:<action>:<id> callbacks
 stats.go      /stats (+ DeepSeek balance line)
 status.go     /status (approve.Courier.Status; refuses everyone but the owner)
+relay.go      /apps /link /back /offer /restart /logs /clean (approve.Courier.Command; the same)
 plaintext.go  plain-text routing, unknown-command fallback
 router.go     /nimo context routing (keywords -> files, config context.*)
 helpers.go    stateless text/JSON helpers
@@ -447,14 +448,16 @@ keep both exact.
 
 | Path | Written by | Content |
 |---|---|---|
-| `offers/<id>/offer` | relay | lines `v=1`, `kind=notice\|offer\|confirm`, `code=` (32 hex digits; a notice has one only for Details), `expires=` (unix time), optional `silent=1` (no sound). Unknown lines are skipped |
+| `offers/<id>/offer` | relay | lines `v=1`, `kind=notice\|offer\|confirm`, `code=` (32 hex digits; a notice has one only for Details), `expires=` (unix time), optional `silent=1` (no sound), `yes=` and `no=` (words for the two buttons: a letter, then letters, spaces, commas, 31 at most; anything else: the usual words), `file=` (the name of a document, only in a notice). Unknown lines are skipped |
 | `offers/<id>/text` | relay | the message, sent exactly as given (plain text, no Markdown) |
 | `offers/<id>/changes.txt` | relay | optional: sent as a file **before** the text, so buttons never appear without it |
 | `offers/<id>/details.txt` | relay | optional: what the button Details sends |
+| `offers/<id>/file` | relay | with `file=`: the document, sent before the text |
 | `offers/<id>.progress` | relay | one deploy: lines `v=1`, `app`, `version`, `doing=deploy\|undo`, `steps` (names with `\|` between), `step` (the current one, from 1), `started`, `wait` (`until-HH:MM`, `test`, `build`, `deploy`, `start`), `result` (`live`, `back`, `stopped`, `cut`), `ended` |
 | `offers/.status` | relay | `v=1`, `time` (the time stamp), `zone` (`+0530`), and any number of `now=deploy <app> <version> <since> <step>`, `now=test\|build\|image <app> <commit or version, or -> <since>`, `wait=<offer, tap or as above> <app> <version>`; at most one `last=<app> <version> <result> <time>`, `test=<app> <commit> <result> <time>` |
 | `answers/<id>.progress` | Omnimo | the id of the progress message, to go on with it after a restart |
 | `answers/<id>.sent` | Omnimo | delivered; holds the id of the message with the buttons (empty for a notice) |
+| `answers/<id>.ask` | Omnimo | a command: `ask=apps\|clean`, or `ask=link\|back\|offer\|restart\|logs` and `app=<name>`, one per line. `<id>` is the time in nanoseconds; relay takes none older than 10 minutes |
 | `answers/<id>.answer` | Omnimo | exactly `id=<id>`, `code=<code>`, `answer=deploy\|cancel`, one per line |
 
 `<id>` is 19 digits (nanoseconds), so names sort by time. Everything appears by
@@ -469,7 +472,8 @@ Details comes last, for a refusal (a notice) alone.
 
 **Text of relay** goes out with `SendText`/`EditText`: the whole text is one `pre` entity
 (not Markdown or HTML, so nothing is escaped), in which Telegram looks for no links, and the
-preview is off.
+preview is off. One exception, for a download link: in a message without buttons, a line that is an
+`https://` address and nothing else stays outside the `pre` blocks and can be tapped.
 
 **A tap** (`rl:<id>:<d|c|i>:<code>`) is looked at first in `bot.handleCallback`, by
 `Courier.Tap`, and reaches nothing else. It counts only when the user id is
@@ -490,6 +494,11 @@ than 60 s, the message says so instead of counting on.
 **`/status`** (`Courier.Status`) formats `.status`; every value is checked against a pattern, a line
 that does not fit is skipped. Times use relay's `zone`: the image has no time zone data. A time
 stamp older than 60 s: "Relay does not answer since …", and nothing of `now` and `wait`.
+
+**Commands for relay** (`command.go`): `/apps`, `/clean`, and `/link`, `/back`, `/offer`, `/restart`,
+`/logs` with one name. `Courier.Command` checks the person and the chat like for a tap, the word against
+its list, the name against a pattern, and that `.status` is fresh and has a line `relay=` (relay 1.1.0);
+then it writes the `.ask` file. relay answers with a notice or a question, which come the usual way.
 
 **Old and new**: an older relay writes no details, progress or status, and everything else works as
 in 1.1.0; Omnimo 1.1.0 skips the new files and lines (only names of 19 digits are offers).
@@ -635,6 +644,7 @@ taking the whole `omnimo` process down.
 | `/download [<link(s)>] [--audio\|-a] [--history]` | `/d` | `bot.handleDownload` (`download.go`) (+ `dl:<action>:<id>` callback) |
 | Deploy / Cancel / Details buttons | — | `approve.Courier.Tap` (`rl:<id>:<d\|c\|i>:<code>` callback) |
 | `/status` | — | `bot.handleStatus` (`status.go`) → `approve.Courier.Status` |
+| `/apps`, `/clean`, `/link`, `/back`, `/offer`, `/restart`, `/logs` | — | `bot.handleRelay` (`relay.go`) → `approve.Courier.Command` |
 | `/stats` | — | `bot.handleStats` (`stats.go`) |
 | plain text | — | `bot.handlePlainText` (`plaintext.go`, regex routing → nimo/note) |
 
@@ -652,6 +662,13 @@ done - Close an event
 download - Queue a download (also /d)
 stats - Host health report
 status - What relay is doing
+apps - Every app: version and health
+link - A download link: /link <app>
+offer - Show an offer again: /offer <app>
+back - The version before: /back <app>
+restart - Restart an app: /restart <app>
+logs - The last lines of an app: /logs <app>
+clean - What can be removed
 help - Show help
 ```
 
@@ -670,6 +687,7 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/ai/providers/ollama/ensure.go`: EnsureResult EnsureModels estimateSizeGB
 - `internal/ai/providers/ollama/ollama.go`: Client New Client.Name Client.modelFor Client.Ask Client.AskStream chatMessage chatRequest chatStreamChunk Client.chat ModelInfo Client.ListModels PullProgress Client.Pull Client.Delete
 - `internal/approve/approve.go`: Chat Courier New newCourier Courier.Start every Courier.owner Courier.mine offer offer.hasButtons offer.isLate Courier.load readSmall Courier.pass Courier.sentFile Courier.show Courier.tidy Owns Courier.Tap Courier.tap Courier.sendDetails writeAnswer
+- `internal/approve/command.go`: Courier.Command Courier.command
 - `internal/approve/report.go`: readLines last unix took status Courier.readStatus status.isStale status.day status.silentSince status.deploys words status.text status.nowLine status.lastLines waitWord Courier.Status progress loadProgress progress.text progress.state live Courier.progressFile Courier.progressPass Courier.showProgress Courier.tidyProgress
 - `internal/bot/bot.go`: Bot New Bot.Start Bot.recoverUpdate Bot.recoverCallback Bot.isAllowed Bot.deny Bot.handleCallback
 - `internal/bot/done.go`: Bot.handleDone
@@ -679,6 +697,7 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/bot/nimo.go`: Bot.handleNimo Bot.checkCooldown Bot.handleNimoOffline Bot.extractAndStoreFact Bot.handleNimoEdit
 - `internal/bot/note.go`: Bot.handleNote Bot.appendNote Bot.saveNewNote Bot.ackNote
 - `internal/bot/plaintext.go`: Bot.handlePlainText Bot.handleUnknown
+- `internal/bot/relay.go`: Bot.handleRelay
 - `internal/bot/router.go`: Bot.matchedSections Bot.gatherContext
 - `internal/bot/start.go`: Bot.handleStart Bot.handleHelp
 - `internal/bot/stats.go`: Bot.handleStats Bot.deepseekUsageLine
@@ -694,7 +713,7 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/platform/adapter.go`: Button Keyboard Message Callback Update CommandHandlers Adapter ErrNotImplemented ErrNotImplemented.Error
 - `internal/platform/adapters/discord/discord.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
 - `internal/platform/adapters/line/line.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
-- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.redact Adapter.redactErr safeLogger safeLogger.Println safeLogger.Printf Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage literal Adapter.SendText Adapter.EditText Adapter.SendDocument Adapter.RemoveKeyboard Adapter.AnswerCallback Adapter.SetReaction
+- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.redact Adapter.redactErr safeLogger safeLogger.Println safeLogger.Printf Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage literal linked Adapter.SendText Adapter.EditText Adapter.SendDocument Adapter.RemoveKeyboard Adapter.AnswerCallback Adapter.SetReaction
 - `internal/stats/stats.go`: Report Collect readMemInfo readLoadAvg readUptime readTemp diskUsage Report.Format formatDuration
 - `internal/trove/trove.go`: Job AddRequest AddResult APIError APIError.Error IsUnauthorized IsConflict IsNotFound hasStatus Client New Client.String Client.BaseURL Client.Add Client.List Client.Action Client.Delete Client.Health Client.do
 - `internal/version/version.go`: —

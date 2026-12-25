@@ -65,6 +65,7 @@ type CommandHandlers struct {
 	OnDownload  func(ctx context.Context, u Update)
 	OnStats     func(ctx context.Context, u Update)
 	OnStatus    func(ctx context.Context, u Update)
+	OnRelay     func(ctx context.Context, u Update) // the commands that go to relay; u.Command says which
 	OnPlainText func(ctx context.Context, u Update)
 	OnUnknown   func(ctx context.Context, u Update)
 	OnCallback  func(ctx context.Context, cb Callback)

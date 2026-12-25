@@ -33,6 +33,13 @@ Nimo — your personal AI companion
 /download                 unfinished downloads with pause/resume/cancel/retry/delete buttons
 /stats                    host health report
 /status                   what relay builds, tests and deploys now
+/apps                     every app: live version, healthy or not, tested version
+/link <app>               a new download link for a phone app
+/offer <app>              show a cancelled or expired offer again
+/back <app>               back to the version before (asks once more)
+/restart <app>            restart an app and check it (asks once more)
+/logs <app>               its last lines, as a file
+/clean                    what can be removed from the disk (asks once more)
 
 ## denied
 🚫 Not authorised.

@@ -41,6 +41,9 @@ var (
 	idRe   = regexp.MustCompile(`^[0-9]{19}$`)
 	codeRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	dataRe = regexp.MustCompile(`^rl:([0-9]{19}):([dci]):([0-9a-f]{32})$`)
+
+	labelRe = regexp.MustCompile(`^[A-Za-z][A-Za-z ,]{0,30}$`)         // words that relay may put on a button
+	fileRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$`) // the name of a file from relay
 )
 
 // Chat is what this package needs of a platform; only Telegram has it.
@@ -60,10 +63,11 @@ type Courier struct {
 
 	mu        sync.Mutex      // one tap or one pass at a time
 	shown     map[string]bool // sent by this process, even if the note of it could not be kept
-	fileSent  map[string]bool // changes.txt went out, the text did not yet
+	fileSent  map[string]bool // its file went out, the text did not yet
 	answered  map[string]bool
 	complain  map[string]bool // broken offers, logged once
 	waitUntil time.Time
+	lastAsk   int64 // the id of the last command (command.go)
 
 	// The progress messages (report.go): only the goroutine of progressPass uses these.
 	live        map[string]*live
@@ -149,6 +153,10 @@ type offer struct {
 	changes []byte // changes.txt, or nil
 	silent  bool   // no sound
 	details bool   // there is a details.txt for the button Details
+
+	yes, no  string // the words on the two buttons
+	file     []byte // a document that belongs to a notice, or nil
+	fileName string
 }
 
 // hasButtons: Deploy and Cancel. A notice can have Details alone.
@@ -178,6 +186,16 @@ func (c *Courier) load(id string) (offer, error) {
 	case o.hasButtons() && !codeRe.MatchString(o.code):
 		return o, errors.New("no code")
 	}
+	o.yes, o.no = "Deploy", "Cancel"
+	if o.kind == "confirm" {
+		o.yes = "Yes, deploy"
+	}
+	if labelRe.MatchString(kv["yes"]) {
+		o.yes = kv["yes"]
+	}
+	if labelRe.MatchString(kv["no"]) {
+		o.no = kv["no"]
+	}
 	text, err := readSmall(filepath.Join(dir, "text"), maxText)
 	if err != nil {
 		return o, err
@@ -190,6 +208,15 @@ func (c *Courier) load(id string) (offer, error) {
 	o.changes, err = readSmall(filepath.Join(dir, "changes.txt"), maxChanges)
 	if err != nil && !os.IsNotExist(err) {
 		return o, err // never show buttons without the file that belongs to them
+	}
+	if name := kv["file"]; name != "" {
+		if o.hasButtons() || o.changes != nil || !fileRe.MatchString(name) {
+			return o, errors.New("a file where none may be")
+		}
+		o.fileName = name
+		if o.file, err = readSmall(filepath.Join(dir, "file"), maxChanges); err != nil {
+			return o, err
+		}
 	}
 	return o, nil
 }
@@ -269,20 +296,20 @@ func (c *Courier) show(to, id string, o offer) error {
 	defer os.Remove(note.Name()) // after the rename there is nothing left to remove
 	defer note.Close()
 
-	if o.changes != nil && !c.fileSent[id] {
-		if err := c.chat.SendDocument(to, "changes.txt", o.changes); err != nil {
+	name, data := "changes.txt", o.changes
+	if o.file != nil {
+		name, data = o.fileName, o.file
+	}
+	if data != nil && !c.fileSent[id] {
+		if err := c.chat.SendDocument(to, name, data); err != nil {
 			return err
 		}
 		c.fileSent[id] = true
 	}
 	var row []platform.Button
 	if o.hasButtons() {
-		label := "Deploy"
-		if o.kind == "confirm" {
-			label = "Yes, deploy"
-		}
-		row = append(row, platform.Button{Label: label, CallbackData: prefix + id + ":d:" + o.code},
-			platform.Button{Label: "Cancel", CallbackData: prefix + id + ":c:" + o.code})
+		row = append(row, platform.Button{Label: o.yes, CallbackData: prefix + id + ":d:" + o.code},
+			platform.Button{Label: o.no, CallbackData: prefix + id + ":c:" + o.code})
 	}
 	if o.details {
 		row = append(row, platform.Button{Label: "Details", CallbackData: prefix + id + ":i:" + o.code})
@@ -358,9 +385,9 @@ func (c *Courier) tap(cb platform.Callback) string {
 	if m == nil {
 		return "Not a valid button."
 	}
-	id, answer, word := m[1], "deploy", "Deploy"
+	id, answer := m[1], "deploy"
 	if m[2] == "c" {
-		answer, word = "cancel", "Cancel"
+		answer = "cancel"
 	}
 
 	c.mu.Lock()
@@ -390,7 +417,10 @@ func (c *Courier) tap(cb platform.Callback) string {
 	if s, err := c.readStatus(); err == nil && s.deploys(time.Now()) {
 		return "Waiting: another deploy is running"
 	}
-	return "Passed on to relay: " + word
+	if answer == "cancel" {
+		return "Passed on to relay: " + o.no
+	}
+	return "Passed on to relay: " + o.yes
 }
 
 // sendDetails shows details.txt as relay wrote it. Nothing is written: the

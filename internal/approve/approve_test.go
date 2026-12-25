@@ -149,7 +149,7 @@ func TestBrokenOffersAreNotShown(t *testing.T) {
 
 // This package must stay out of the AI's reach.
 func TestNoAIImport(t *testing.T) {
-	for _, name := range []string{"approve.go", "report.go"} {
+	for _, name := range []string{"approve.go", "report.go", "command.go"} {
 		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatal(err)
