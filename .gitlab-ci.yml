@@ -1,0 +1,19 @@
+# Omnimo on GitLab: a push or a merge request starts nothing. The checks run on the maintainer's own server before a version
+# goes live. Its tag vX.Y.Z then makes the release page, with that version's section of CHANGELOG.md.
+workflow:
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+
+page:
+  image: registry.gitlab.com/gitlab-org/cli:latest
+  timeout: 10m
+  variables:
+    TAG: $CI_COMMIT_TAG
+  script:
+    - |
+      awk -v v="${TAG#v}" '/^## /{n = $2; gsub(/[][]/, "", n); p = n == v; next} p' CHANGELOG.md > release-notes.md
+      [ -s release-notes.md ] || { echo "CHANGELOG.md has no section for $TAG"; exit 1; }
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: Omnimo $CI_COMMIT_TAG
+    description: release-notes.md

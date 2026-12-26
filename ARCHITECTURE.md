@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.4.1)
+# omnimo — architecture (v1.4.2)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.
@@ -17,7 +17,7 @@ One Go binary (`omnimo`) with subcommands, run as a container next to Ollama:
 | `omnimo models list\|pull\|rm\|update` | see and manage Ollama models |
 | `omnimo persona show\|path\|reset` | see and manage the personality files |
 | `omnimo health` | PASS/FAIL check of Ollama, Trove, outbox, events |
-| `omnimo version` | prints `1.4.1` (`internal/version`) |
+| `omnimo version` | prints `1.4.2` (`internal/version`) |
 
 Responsibilities: talk to the user on Telegram (`/nimo`, `/note`, `/event`,
 `/done`, `/download`, `/stats`), answer with DeepSeek (optional) or a local
@@ -701,7 +701,8 @@ taking the whole `omnimo` process down.
 - `.gitignore` excludes `.env*` (except `.env.example`), runtime data, builds,
   logs, patches and zips. `.dockerignore` keeps `.env` out of the image build.
 - Release: bump `internal/version/version.go`, add a `CHANGELOG.md` entry,
-  update this file (and regenerate the function index).
+  update this file (and regenerate the function index). When it is live, the tag `v<version>` makes the release page on
+  GitLab and GitHub from that entry (`.gitlab-ci.yml`, `.github/workflows/release.yml`); nothing else runs there.
 
 ## Commands → handler map
 

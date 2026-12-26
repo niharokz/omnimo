@@ -1,0 +1,21 @@
+# A tag vX.Y.Z makes the release page here, with that version's section of CHANGELOG.md. GitHub's own short-lived key does
+# it. The work happens on GitLab: https://gitlab.com/niharokz/omnimo
+name: release page
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+permissions:
+  contents: write
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v v="${TAG#v}" '/^## /{n = $2; gsub(/[][]/, "", n); p = n == v; next} p' CHANGELOG.md > release-notes.md
+          [ -s release-notes.md ] || { echo "CHANGELOG.md has no section for $TAG"; exit 1; }
+          gh release create "$TAG" --verify-tag --title "Omnimo $TAG" --notes-file release-notes.md

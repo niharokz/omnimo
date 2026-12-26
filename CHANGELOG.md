@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.2 - 2026-12-26
+
+Omnimo is now free to use under the MIT licence, and every version gets a release page on GitLab and GitHub. Nimo itself is unchanged.
+
+- **Licence:** MIT (`LICENSE`).
+- **New:** a version's tag makes its release page, from its section in this file (`.gitlab-ci.yml`,
+  `.github/workflows/release.yml`).
+- **README:** what Omnimo is in one sentence, and the new logo.
+
 ## 1.4.1 - 2026-12-26
 
 Nimo answers in seconds, looks in your events and notes, remembers the conversation, and saves "Dentist Friday 5pm" with one tap.

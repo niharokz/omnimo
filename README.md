@@ -1,8 +1,12 @@
-# omnimo — personal AI companion + chat bot
+# Omnimo
 
-Self-hosted AI companion ("Nimo") on Telegram and the host shell, backed by
-plain YAML/JSON/markdown files instead of a database. One Go binary, one
-`docker-compose.yml`, runs next to a local [Ollama](https://ollama.com).
+<img src="assets/logo.svg" width="96" align="right" alt="Omnimo logo: a small robot">
+
+**A self-hosted AI companion on Telegram.** It knows your notes and events, and private things
+stay with your local [Ollama](https://ollama.com).
+
+It is called Nimo, and it also answers in the host's shell. Everything is kept in plain YAML, JSON
+and Markdown files, without a database. One Go binary, one `docker-compose.yml`.
 
 **Maintainers / AI assistants: read [ARCHITECTURE.md](ARCHITECTURE.md)** — the complete
 map of files, settings and data. Release notes: [CHANGELOG.md](CHANGELOG.md).
@@ -35,7 +39,7 @@ Requirements: Docker + Compose, a Telegram bot token (from @BotFather), the exte
 network `homelab` (`docker network create homelab`), optionally a running Trove.
 
 ```bash
-git clone <your-repo-url> omnimo && cd omnimo
+git clone https://gitlab.com/niharokz/omnimo.git && cd omnimo
 cp .env.example .env          # then edit: see the comments in the file
 mkdir -p "$NOTE_PATH/data"    # the NOTE_PATH you put in .env; must belong to PUID:PGID
 docker compose up -d --build
@@ -138,3 +142,7 @@ go vet ./... && go test -race ./...
 - Without `NIMO_ONLINE_API_KEY` nothing is sent to an online AI. With it, notes, remembered facts and the words of
   `ai.private_words` never are; `ai.online.enabled: false` in `config/nimo.yml` switches it off.
 - Rotate any token that was ever committed — git history keeps it.
+
+## License
+
+[MIT](LICENSE) © 2026 niharokz
