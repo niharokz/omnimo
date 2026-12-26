@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.4.2)
+# omnimo — architecture (v1.4.3)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.
@@ -504,6 +504,8 @@ keep both exact.
 | `answers/<id>.card` | Omnimo | which message is this card: `v=1`, `message=`, `as=` (empty: the live card, `<id>`: that offer, `end`: it is over, relay may remove its file), `gone=1` (you deleted it), `extra=` (messages that go with it) |
 | `answers/<id>.cmd` | Omnimo | your command: its message, its answers, and when they go |
 | `answers/.cards` | Omnimo | since when cards are shown: a job that ended before that is not announced again |
+| `offers/.trouble` | relay | all that is wrong now: `v=1` and a line `open=<test\|live\|offer\|act>:<app>` for each. Not there: an older relay |
+| `answers/.trouble` | Omnimo | the messages about failures: a line `bad=<message> <name> …` for each, with the names from `about=` in the end of its card |
 | `answers/<id>.progress` | Omnimo | the id of the progress message, to go on with it after a restart |
 | `answers/<id>.sent` | Omnimo | delivered; holds the id of the message with the buttons (empty for a notice) |
 | `answers/<id>.ask` | Omnimo | a command: `ask=apps\|clean`, or `ask=link\|back\|offer\|restart\|logs` and `app=<name>`, one per line. `<id>` is the time in nanoseconds; relay takes none older than 10 minutes |
@@ -534,6 +536,8 @@ a sound, then the card is deleted), `edit` (the card changes) or `gone` (it is d
 - An edit only when something is different, and for one card at most every 5 seconds. A minute that passes is a difference
 - The result is sent before the card is deleted, and noted in between: after a crash neither is missing and none comes twice
 - 429: nothing is sent until `retry_after` is over (30 s when Telegram does not answer); then each pass looks at what is there
+- A failure (`bad`, `back`) with `about=<name>` lines goes when none of its names is in `offers/.trouble` any more (`trouble.go`);
+  when Telegram refuses to delete it, it becomes "✅ Fixed: <app>"
 - A card that you deleted does not come back, an open offer or question does. The end always comes
 - A message older than 48 hours cannot be deleted: it is changed, so that it no longer says that something runs
 - The question of relay-updater knows no cards: Omnimo finds the one with `do=update` of that app and puts the question there
@@ -763,6 +767,7 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/approve/command.go`: Courier.Command Courier.react Courier.command asked Courier.cmdFile Courier.loadAsked Courier.keepAsked Courier.forget Courier.reply Courier.answerNow Courier.commandPass Courier.isDone
 - `internal/approve/look.go`: look isTrouble headline minutes left bar
 - `internal/approve/report.go`: readLines last unix took status Courier.readStatus status.isStale status.day status.silentSince status.deploys words status.text status.nowLine status.lastLines waitWord Courier.Status progress loadProgress progress.text progress.state live Courier.progressFile Courier.progressPass Courier.showProgress Courier.tidyProgress
+- `internal/approve/trouble.go`: failure failure.line topics Courier.failures Courier.keepFailures Courier.failed Courier.troublePass
 - `internal/bot/bot.go`: Bot New Bot.Start Bot.recoverUpdate Bot.recoverCallback Bot.isAllowed Bot.deny Bot.handleCallback
 - `internal/bot/chat.go`: chats turn newChats chats.add chats.recent public local messages followsPrivate
 - `internal/bot/done.go`: Bot.handleDone

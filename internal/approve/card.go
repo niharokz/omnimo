@@ -47,6 +47,7 @@ type card struct {
 	end     string // "" = it goes on; good bad back warn = a new message; edit = this one changes; gone = nothing is left to say
 	say, re string
 	ended   time.Time
+	about   []string // what went wrong: trouble.go
 	kb      *platform.Keyboard
 }
 
@@ -62,6 +63,7 @@ func loadCard(path string) (card, error) {
 			return k, errors.New("an end without words")
 		}
 		k.kb = commandButtons(kv["button"])
+		k.about = topics(kv["about"])
 		return k, nil
 	}
 	if k.do == "claude" {
@@ -253,6 +255,9 @@ func (c *Courier) cardPass(now time.Time) {
 	if err != nil || now.Before(c.waitUntil) {
 		return
 	}
+	if c.troublePass(to); now.Before(c.waitUntil) {
+		return
+	}
 	there := map[string]bool{}
 	if c.hasCards() {
 		if f := filepath.Join(c.answers, sinceFile); !exists(f) {
@@ -359,6 +364,9 @@ func (c *Courier) endCard(to, id string, k card, h *held) error {
 			return err
 		}
 		log.Printf("approve: result %s (%s) is message %s", id, k.end, msg.MessageID)
+		if k.end == "bad" || k.end == "back" {
+			c.failed(msg.MessageID, k.about)
+		}
 	}
 	c.over(to, id, h, old, k.say)
 	return nil

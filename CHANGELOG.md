@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.3 - 2026-12-26
+
+A red message about a failed test or deploy goes away by itself once that app works again, so only what is still wrong stays in the chat.
+
+- **New:** an old failure message is deleted when the test passes, the deploy goes well or a newer version does. After 48 hours
+  Telegram does not delete it any more: then it changes to "✅ Fixed". It needs Relay 1.2.4; with an older one all stays as it was.
+- **New:** Relay's message now names the test or the download that failed.
+
 ## 1.4.2 - 2026-12-26
 
 Omnimo is now free to use under the MIT licence, and every version gets a release page on GitLab and GitHub. Nimo itself is unchanged.
