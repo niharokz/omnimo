@@ -11,23 +11,49 @@ ai:
     models:                              # .env OLLAMA_MODEL_FAST / OLLAMA_MODEL_DEEP override these
       fast: qwen2.5:1.5b-instruct-q4_K_M # quick tasks: fact extraction
       deep: qwen2.5:7b-instruct-q4_K_M   # /nimo answers
-    interactive_timeout_seconds: 15      # /nimo, /nimo -e, `omnimo ask`: someone is waiting, then fall back online
-    background_timeout_seconds: 900      # /nimo --offline, unattended calls: patient, Ollama only
+    interactive_timeout_seconds: 300     # someone waits for Ollama: a CPU needs one to three minutes
+    background_timeout_seconds: 900      # /nimo --offline, the briefing; also how long the briefing waits for a free server
     edit_interval_seconds: 3             # how often the live status message is edited in --offline mode
     auto_pull: true                      # pull configured models on startup if missing (RAM-guarded)
-    mem_limit_gb: 12                     # .env OLLAMA_MEM_LIMIT_GB overrides; keep equal to the ollama container's mem_limit
-  online:                                # optional cloud AI; key = NIMO_ONLINE_API_KEY in .env
-    enabled: false                       # true = /nimo always answers online
-    auto_fallback: false                 # true = if Ollama is slow/down, /nimo answers online instead.
-                                         # That sends your question, persona, remembered facts and note
-                                         # context to the provider. Briefings, memory extraction and
-                                         # --offline never go online, whatever is set here.
+    # Limits. Ollama starts only when all of them allow it; else the answer says why.
+    mem_limit_gb: 6                      # .env OLLAMA_MAX_GB overrides both this and the container's limit
+    memory_percent: 75                   # of the whole machine, with the model loaded; 100 = do not look
+    threads: 3                           # CPU cores for one answer
+    keep_alive_seconds: 120              # then the model leaves the memory
+    context_tokens: 4096                 # how much it reads at once; more needs more memory
+  online:                                # the online AI; key = NIMO_ONLINE_API_KEY in .env, without a key it is off
+    enabled: true                        # true = your questions go here first, Ollama if it fails. false = Ollama only
+    # What goes there: the question, the last answers, the persona text, and the
+    # title, date and repetition of events that match. Never: notes, remembered
+    # facts, context.files, the briefing, and any question with a private word.
     provider: deepseek
-    base_url: "https://api.deepseek.com/v1"
-    temperature: 0.0
+    base_url: "https://api.deepseek.com"
+    temperature: 0.7
+    timeout_seconds: 45                  # then Ollama
+    max_tokens: 1500                     # the longest answer
+    budget_usd_per_month: 2              # then only Ollama, until the next month; /stats shows it
+    usd_per_million: {input: 0.30, cached: 0.006, output: 1.20}   # the highest price, looked up in December 2026
     models:
-      fast: deepseek-v4-flash
-      deep: deepseek-v4-flash
+      fast: deepseek-flash
+      deep: deepseek-flash
+  private_words:                         # a question with one of them never goes online (nor what looks like a key)
+    - password
+    - passcode
+    - passphrase
+    - pin
+    - otp
+    - api key
+    - secret
+    - salary
+    - bank
+    - loan
+    - debt
+    - iban
+    - credit card
+    - debit card
+    - account number
+    - home address
+    - my location
   backend_emoji:                         # reaction shown on a reply, per backend that produced it
     ollama: "🙈"
     deepseek: "🐳"
@@ -36,9 +62,12 @@ ai:
 nimo:
   cooldown_seconds: 5
   offline_cooldown_seconds: 60           # /nimo --offline costs far more, so a longer window
+  chat_turns: 6                          # so many questions with their answers Nimo still knows; 0 = none
+  chat_minutes: 60                       # and for so long. In memory only, a restart forgets them
 
 # Optional extra context injected into /nimo answers when the question matches.
 # Files must be readable inside the container (mount them in docker-compose.yml).
+# A question that matches is answered by Ollama only. Events and /note need nothing here.
 context:
   max_chars: 1500
   files: {}

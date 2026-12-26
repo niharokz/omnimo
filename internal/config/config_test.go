@@ -46,7 +46,8 @@ func TestDefaultsAreGeneric(t *testing.T) {
 func TestEnvOverridesModels(t *testing.T) {
 	t.Setenv("OLLAMA_MODEL_FAST", "a:1b")
 	t.Setenv("OLLAMA_MODEL_DEEP", " b:7b ")
-	t.Setenv("OLLAMA_MEM_LIMIT_GB", "8")
+	t.Setenv("OLLAMA_MEM_LIMIT_GB", "99") // the name before 1.4.1: an old .env must not lift the limit
+	t.Setenv("OLLAMA_MAX_GB", "8")
 	t.Setenv("OMNIMO_USER_NICKNAMES", "Ash, A")
 	c := load(t)
 	if c.ModelFast() != "a:1b" || c.ModelDeep() != "b:7b" || c.OllamaMemLimitGB() != 8 {
@@ -71,7 +72,7 @@ func TestAllowedUsersNumericOnly(t *testing.T) {
 	if ig := c.IgnoredAllowedEntries(); len(ig) != 2 {
 		t.Errorf("IgnoredAllowedEntries = %v", ig)
 	}
-	if c.OnlineAutoFallback() {
-		t.Error("online fallback must be off unless switched on")
+	if c.OnlineEnabled() || c.OnlineReady() {
+		t.Error("the online AI must be off unless switched on")
 	}
 }

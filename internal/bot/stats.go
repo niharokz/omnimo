@@ -28,29 +28,37 @@ func (b *Bot) handleStats(ctx context.Context, u platform.Update) {
 	}
 }
 
-// deepseekUsageLine appends DeepSeek's account balance to /stats. DeepSeek's
-// API exposes no token-usage history, only a live balance, so that's what
-// "usage" means here. Only attempted when DeepSeek is actually the
+// deepseekUsageLine appends what the online AI cost this month, as Omnimo
+// counts it (brain/budget.go), and DeepSeek's account balance to /stats.
+// The balance is only asked for when DeepSeek is actually the
 // configured online provider and an API key is set (there's otherwise
 // nothing to query, or it's a different OpenAI-compatible provider that
 // doesn't have this endpoint at all) — and on any failure (network, bad
 // key, DeepSeek's API down) this is skipped silently rather than breaking
 // the rest of /stats, since it's a nice-to-have, not core functionality.
 func (b *Bot) deepseekUsageLine(ctx context.Context) string {
+	spent := ""
+	if b.cfg.OnlineReady() {
+		s, err := b.brain.Spent()
+		spent = fmt.Sprintf("\n🐳 Online AI this month: $%.2f of $%.2f, %d answers", s.USD, b.cfg.OnlineBudgetUSD(), s.Answers)
+		if err != nil {
+			spent = "\n⚠️ Online AI is off: I cannot read what it cost this month (" + err.Error() + ")"
+		}
+	}
 	if b.cfg.OnlineProvider() != "deepseek" || b.cfg.OnlineAPIKey() == "" {
-		return ""
+		return spent
 	}
 	bctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	bal, err := deepseek.New(b.cfg).GetBalance(bctx)
 	if err != nil || len(bal.BalanceInfos) == 0 {
-		return ""
+		return spent
 	}
 	info := bal.BalanceInfos[0]
 	status := "✅"
 	if !bal.IsAvailable {
 		status = "⚠️"
 	}
-	return fmt.Sprintf("\n🐳 DeepSeek balance: %s %s %s", info.TotalBalance, info.Currency, status)
+	return spent + fmt.Sprintf("\n🐳 DeepSeek balance: %s %s %s", info.TotalBalance, info.Currency, status)
 }

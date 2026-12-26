@@ -78,3 +78,14 @@ func asString(v any) string {
 	s, _ := v.(string)
 	return s
 }
+
+var (
+	boldRe    = regexp.MustCompile(`\*\*([^*\n]+)\*\*`)
+	headingRe = regexp.MustCompile(`(?m)^#{1,6}\s+`)
+)
+
+// plainText takes the marks out that a model writes although it was told not
+// to: the messages have no markup, so they would show as stars.
+func plainText(s string) string {
+	return strings.TrimSpace(headingRe.ReplaceAllString(boldRe.ReplaceAllString(s, "$1"), ""))
+}

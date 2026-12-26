@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.1 - 2026-12-26
+
+Nimo answers in seconds, looks in your events and notes, remembers the conversation, and saves "Dentist Friday 5pm" with one tap.
+
+- **Answers.** DeepSeek first, Ollama if it fails. Before, the online AI was off and Ollama had only 15 seconds, too few
+  for this kind of server. While Ollama works, you see that it does.
+- **Your things.** "What is due this week?" and "What did I note about the bike?": plain code finds the lines, the AI only
+  words the answer. The notes it used stand under it.
+- **Follow-up questions** work: Nimo keeps the last 6 questions for an hour, in memory only.
+- **New events.** Write "Dentist Friday 5pm" or `/event ...`, then tap Save or Cancel. It needs no AI. `/event --confirm` and
+  `--cancel` still work.
+- **What stays on the server**: notes, remembered facts, the briefing, and questions with a private word such as
+  "password" or "bank" (`ai.private_words`). Only the question, the conversation, the persona text and matching events
+  go to DeepSeek.
+- **Limits.** Ollama may use 6 GB (was 12) and 3 cores, starts only if the server stays under 75 % of its memory, never
+  while relay builds, tests or deploys, and leaves the memory after 2 minutes. The online AI may cost $2 a month; `/stats`
+  shows it.
+- **Fixed:** "today" was the day in UTC, whatever `TZ` said, also in the times of `/note`.
+- **Settings:** `OLLAMA_MAX_GB` takes the place of `OLLAMA_MEM_LIMIT_GB`, which is not read any more; `OLLAMA_NUM_THREADS` is
+  gone. `ai.online.auto_fallback` is gone. Nothing must be added to `.env`.
+
 ## 1.4.0 - 2026-12-25
 
 Messages of relay look friendly: one message for each job that changes by itself, short results with buttons, no grey boxes.

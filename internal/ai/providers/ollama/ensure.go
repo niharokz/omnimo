@@ -80,6 +80,9 @@ func EnsureModels(ctx context.Context, client *Client, wanted []string, memLimit
 
 var paramCountRe = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*b\b`)
 
+// EstimateSizeGB is estimateSizeGB for a model that is not on the disk yet.
+func EstimateSizeGB(tag string) (gb float64, known bool) { return estimateSizeGB(tag) }
+
 // estimateSizeGB guesses a quantized model's on-disk/RAM footprint in GB
 // from the parameter count in its tag (e.g. "qwen2.5:7b-instruct-q4_K_M" →
 // 7B params). Assumes ~4-bit quantization (~0.6GB per billion params, the

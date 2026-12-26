@@ -9,15 +9,19 @@ map of files, settings and data. Release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
-- **`/nimo <question>`** (or `omnimo ask`) — persona-driven answers with routed note context,
-  mood/streak awareness and long-term memory. Local Ollama first; online fallback if configured.
-  `/nimo --offline` (`-of`): Ollama only, up to 15 min, live progress. `/nimo -e <text>`: add,
-  edit or delete events in plain language (with a confirm step).
+- **Just write** (or `/nimo`, or `omnimo ask`) — answers in seconds from DeepSeek if you give it a key, else from
+  the local Ollama, which also takes over when DeepSeek fails. Nimo looks in your events ("What is due this week?")
+  and notes ("What did I note about the bike?") and knows what you talked about before.
+- **Private things stay home** — notes, remembered facts and questions with a private word are answered by Ollama
+  only. `/nimo --offline` (`-of`): Ollama only, up to 15 min, live progress.
+- **Limits** — Ollama starts only when the server has room and relay does nothing; the online AI has a budget per
+  month. [How it works](ARCHITECTURE.md#how-a-question-is-answered-internalbotnimogo-internalbrain).
+- **New events** — write "Dentist Friday 5pm" and tap Save. `/nimo -e <text>`: change or delete one in plain language.
 - **`/note`** (`/n`) quick capture, acknowledged with a reaction; `--new` (`-n`) writes a new file.
 - **`/event`** (`/e`), **`/done`** — events in a YAML file shared with Kronos and Natlas.
 - **`/download`** (`/d`) — front-end for [Trove](ARCHITECTURE.md#downloads-via-trove-internaltrove-internalbotdownloadgo);
   Omnimo downloads nothing itself. Lists jobs with pause/resume/cancel/retry/delete buttons.
-- **`/stats`** — host health (+ DeepSeek balance if configured).
+- **`/stats`** — host health, what the online AI cost this month and its balance.
 - **Outbox** — Omnimo is the only sender of Telegram messages; Kronos, Trove and
   `omnimo notify` drop files in `<data>/outbox` and Omnimo delivers them.
 - **Deploy approvals** (optional) — shows the tested versions that relay offers, with Deploy and
@@ -74,7 +78,7 @@ docker exec -it omnimo /app/omnimo models rm <name>
 ```
 
 Switch a tier: set `OLLAMA_MODEL_FAST` / `OLLAMA_MODEL_DEEP` in `.env`, then
-`docker compose up -d`. The new model is pulled automatically if it fits `OLLAMA_MEM_LIMIT_GB`.
+`docker compose up -d`. The new model is pulled automatically if it fits `OLLAMA_MAX_GB` (6).
 
 ## Deploy approvals (optional)
 
@@ -106,7 +110,7 @@ use them, in your private chat, and the AI sees none of it.
 ```
 /nimo <q> · /nimo -e <text> · /nimo --offline <q>
 /note <text> · /note --new <text>
-/event --list|--add|--edit|--close|--delete|--confirm|--cancel
+/event <text> · /event --list|--add|--edit|--close|--delete|--confirm|--cancel
 /done [id] · /download [links] [--audio] [--history] · /stats · /help
 /status        what relay builds, tests and deploys (only you, in your private chat)
 /apps · /link <app> · /offer <app> · /back <app> · /restart <app> · /logs <app> · /clean
@@ -131,5 +135,6 @@ go vet ./... && go test -race ./...
 - Deploy approvals: only your own id in your private chat; Omnimo sees offers read-only, writes
   answers, and has no Docker access. relay treats every answer as untrusted and checks it again.
 - The container runs as `PUID:PGID` (not root), read-only, with all capabilities dropped.
-- Nothing is sent to an online AI unless you switch it on in `config/nimo.yml`.
+- Without `NIMO_ONLINE_API_KEY` nothing is sent to an online AI. With it, notes, remembered facts and the words of
+  `ai.private_words` never are; `ai.online.enabled: false` in `config/nimo.yml` switches it off.
 - Rotate any token that was ever committed — git history keeps it.

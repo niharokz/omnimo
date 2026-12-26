@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // the image has no time zones: without it, "today" would be the day in UTC
 	"unicode/utf8"
 
 	"gitlab.com/niharokz/omnimo/internal/ai"
@@ -192,12 +193,10 @@ func cmdAsk(args []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	system := p.BuildSystemPrompt("")
-
 	if *offline {
 		fmt.Println("🙈 thinking offline (Ollama only, up to 15 min)…")
 		lastPrint := time.Now()
-		text, err := br.AskStream(ctx, query, system, ai.TierDeep, func(acc string) {
+		text, err := br.AskStream(ctx, ai.Request{System: p.BuildSystemPrompt(""), Prompt: query, Tier: ai.TierDeep}, func(acc string) {
 			if time.Since(lastPrint) < 2*time.Second {
 				return
 			}
@@ -213,8 +212,16 @@ func cmdAsk(args []string) {
 		return
 	}
 
-	text, backend := br.Ask(ctx, query, system, ai.TierDeep, brain.ModeInteractive)
-	fmt.Printf("[%s] %s\n", backend, text)
+	a := br.Answer(ctx, brain.Question{Prompt: query, Tier: ai.TierDeep,
+		System: p.BuildOnlinePrompt(""), PrivateSystem: p.BuildSystemPrompt(""),
+		OnLocal: func(why string) {
+			fmt.Fprintln(os.Stderr, strings.TrimSpace(why+" 🙈 thinking on the server, this takes a minute or more…"))
+		}})
+	if a.Err != nil {
+		fmt.Fprintf(os.Stderr, "❌ %v\n", a.Err)
+		os.Exit(1)
+	}
+	fmt.Printf("[%s] %s\n", a.Backend, a.Text)
 }
 
 // preview is the last n bytes of s, starting on a whole character.

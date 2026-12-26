@@ -15,7 +15,7 @@ events:                     # defaults for new events; the file itself is shared
     status: open            # open | pending | closed
     frequency: none         # none | daily | weekly | monthly | quarterly | yearly
     priority: medium        # high | medium | low
-  pending_ttl_seconds: 1800 # how long a /nimo -e change waits for /event --confirm
+  pending_ttl_seconds: 1800 # how long a new or changed event waits for Save
 
 trove:                      # /download is a front-end for Trove (the downloader container)
   url: http://trove:8080    # compose service name on the shared "homelab" network

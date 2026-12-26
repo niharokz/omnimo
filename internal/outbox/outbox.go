@@ -356,9 +356,10 @@ func (p *Processor) sendBriefingCommentary(ctx context.Context, chatID, agenda s
 	system := p.persona.BuildSystemPrompt("")
 	prompt := p.cfg.BriefingPrompt() + "\n\nSchedule:\n\n" + agenda
 
-	text, backend := p.brain.Ask(ctx, prompt, system, ai.TierDeep, brain.ModeBackground)
-	if backend == "none" {
-		log.Printf("outbox: briefing commentary failed: %s", text)
+	// It waits while relay works or the memory is full.
+	text, err := p.brain.Background(ctx, ai.Request{System: system, Prompt: prompt, Tier: ai.TierDeep, MaxTokens: 800}, true)
+	if err != nil {
+		log.Printf("outbox: briefing commentary failed: %v", err)
 		return
 	}
 	cleaned := stripThinking(text)
@@ -373,7 +374,7 @@ func (p *Processor) sendBriefingCommentary(ctx context.Context, chatID, agenda s
 	// Same backend-emoji reaction a normal /nimo reply gets (see
 	// bot.handleNimo) — was previously missing here because Sender only
 	// exposed SendMessage, so there was nothing to react on with.
-	if reaction := p.cfg.BackendEmoji(backend); reaction != "" {
+	if reaction := p.cfg.BackendEmoji("ollama"); reaction != "" {
 		if err := p.sender.SetReaction(chatID, sent.MessageID, reaction); err != nil {
 			log.Printf("outbox: reacting to briefing commentary: %v", err)
 		}

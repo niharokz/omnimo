@@ -8,7 +8,7 @@
 //
 //	Secrets:   TELEGRAM_BOT_TOKEN, NIMO_ONLINE_API_KEY, TROVE_TOKEN_OMNIMO
 //	Identity:  ALLOWED_USERS (numeric ids only), NOTIFY_CHAT_ID, OMNIMO_USER_NAME, OMNIMO_USER_NICKNAMES
-//	Models:    OLLAMA_MODEL_FAST, OLLAMA_MODEL_DEEP, OLLAMA_MEM_LIMIT_GB (override YAML)
+//	Models:    OLLAMA_MODEL_FAST, OLLAMA_MODEL_DEEP, OLLAMA_MAX_GB (override YAML)
 //	Layout:    OMNIMO_DATA_DIR (container-internal data dir, default /data),
 //	           OMNIMO_APPROVE_DIR (deploy approvals, default /approve),
 //	           NIMO_CONFIG, OMNIMO_CONFIG (config file locations)
@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -281,9 +282,9 @@ func (c *Config) Validate() {
 	if len(c.AllowedUsers()) == 0 {
 		log.Printf("config: WARNING — no allowed users configured; the bot will reject every user")
 	}
-	if (c.OnlineEnabled() || c.OnlineAutoFallback()) && c.OnlineAPIKey() == "" {
-		log.Printf("config: WARNING — NIMO_ONLINE_API_KEY is not set, but the online AI provider " +
-			"is enabled or configured as a fallback — /nimo will error out if it's ever reached")
+	if c.OnlineEnabled() && c.OnlineAPIKey() == "" {
+		log.Printf("config: WARNING — NIMO_ONLINE_API_KEY is not set, so the online AI is off: " +
+			"every answer comes from Ollama")
 	}
 	if c.TroveToken() == "" {
 		log.Printf("config: WARNING — TROVE_TOKEN_OMNIMO is not set — /download will answer " +
@@ -309,7 +310,7 @@ func (c *Config) ModelDeep() string {
 	return envString("OLLAMA_MODEL_DEEP", c.getString("ai.ollama.models.deep", ""))
 }
 func (c *Config) InteractiveTimeoutSeconds() int {
-	return c.getInt("ai.ollama.interactive_timeout_seconds", 15)
+	return c.getInt("ai.ollama.interactive_timeout_seconds", 300)
 }
 func (c *Config) BackgroundTimeoutSeconds() int {
 	return c.getInt("ai.ollama.background_timeout_seconds", 900)
@@ -319,27 +320,76 @@ func (c *Config) OllamaEditIntervalSeconds() int {
 }
 func (c *Config) OllamaAutoPull() bool { return c.getBool("ai.ollama.auto_pull", true) }
 
-// OllamaMemLimitGB is the RAM cap used by the auto-pull guard. OLLAMA_MEM_LIMIT_GB
-// in .env (the same value docker-compose uses for the ollama container's
-// mem_limit) wins over ai.ollama.mem_limit_gb.
+// OllamaMemLimitGB is the RAM cap of the ollama container. OLLAMA_MAX_GB in
+// .env (the same value docker-compose uses for its mem_limit) wins over
+// ai.ollama.mem_limit_gb. A model that needs more is neither pulled nor used.
 func (c *Config) OllamaMemLimitGB() float64 {
-	if v := envString("OLLAMA_MEM_LIMIT_GB", ""); v != "" {
+	if v := envString("OLLAMA_MAX_GB", ""); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
 			return f
 		}
 	}
-	return c.getFloat("ai.ollama.mem_limit_gb", 12)
+	return c.getFloat("ai.ollama.mem_limit_gb", 6)
+}
+
+// OllamaMemoryPercent: Ollama starts only if the whole machine stays below
+// this share of its memory with the model loaded. 100 = no such check.
+func (c *Config) OllamaMemoryPercent() float64 {
+	return min(max(c.getFloat("ai.ollama.memory_percent", 75), 10), 100)
+}
+
+// OllamaThreads is how many CPU cores one answer may use.
+func (c *Config) OllamaThreads() int { return max(c.getInt("ai.ollama.threads", 3), 1) }
+
+// OllamaKeepAlive is how long a model stays in memory after its last answer.
+func (c *Config) OllamaKeepAlive() time.Duration {
+	return time.Duration(max(c.getInt("ai.ollama.keep_alive_seconds", 120), 0)) * time.Second
+}
+
+// OllamaContextTokens is the size of the model's window: more needs more memory.
+func (c *Config) OllamaContextTokens() int {
+	return max(c.getInt("ai.ollama.context_tokens", 4096), 1024)
 }
 
 // ── AI: Online provider (nimo.yml: ai.online.* / ai.backend_emoji.*) ────────
 
+// OnlineEnabled: questions of a person go to the online provider first. Off
+// unless the config says so: nothing leaves the machine by itself.
 func (c *Config) OnlineEnabled() bool { return c.getBool("ai.online.enabled", false) }
 
-// OnlineAutoFallback is opt-in: nothing leaves the machine unless asked to.
-func (c *Config) OnlineAutoFallback() bool { return c.getBool("ai.online.auto_fallback", false) }
-func (c *Config) OnlineProvider() string   { return c.getString("ai.online.provider", "deepseek") }
+// OnlineReady reports whether there is an online provider to ask at all.
+func (c *Config) OnlineReady() bool { return c.OnlineEnabled() && c.OnlineAPIKey() != "" }
+
+// OnlineTimeoutSeconds is how long a person waits for it, before Ollama tries.
+func (c *Config) OnlineTimeoutSeconds() int { return max(c.getInt("ai.online.timeout_seconds", 45), 1) }
+
+// OnlineMaxTokens is the longest online answer, in tokens.
+func (c *Config) OnlineMaxTokens() int { return max(c.getInt("ai.online.max_tokens", 1500), 100) }
+
+// OnlineBudgetUSD is the most that one calendar month may cost. 0 = nothing.
+func (c *Config) OnlineBudgetUSD() float64 { return c.getFloat("ai.online.budget_usd_per_month", 2) }
+
+// OnlinePrice is the price in USD of a million tokens: input, cached, output.
+// The defaults are DeepSeek's highest (its peak hours cost double).
+func (c *Config) OnlinePrice(kind string) float64 {
+	defaults := map[string]float64{"input": 0.30, "cached": 0.006, "output": 1.20}
+	return c.getFloat("ai.online.usd_per_million."+kind, defaults[kind])
+}
+
+// PrivateWords: a question with one of them is answered by Ollama only.
+func (c *Config) PrivateWords() []string {
+	var out []string
+	for _, v := range c.getAnySlice("ai.private_words") {
+		if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (c *Config) OnlineProvider() string { return c.getString("ai.online.provider", "deepseek") }
 func (c *Config) OnlineBaseURL() string {
-	return strings.TrimRight(c.getString("ai.online.base_url", "https://api.deepseek.com/v1"), "/")
+	return strings.TrimRight(c.getString("ai.online.base_url", "https://api.deepseek.com"), "/")
 }
 func (c *Config) OnlineTemperature() float64 { return c.getFloat("ai.online.temperature", 0.0) }
 func (c *Config) OnlineModelFast() string    { return c.getString("ai.online.models.fast", "") }
@@ -360,6 +410,11 @@ func (c *Config) NimoCooldownSeconds() int { return c.getInt("nimo.cooldown_seco
 func (c *Config) NimoOfflineCooldownSeconds() int {
 	return c.getInt("nimo.offline_cooldown_seconds", 60)
 }
+
+// ChatTurns and ChatMinutes: how many questions with their answers Nimo still
+// knows, and for how long. In memory only; 0 turns = none.
+func (c *Config) ChatTurns() int   { return max(c.getInt("nimo.chat_turns", 6), 0) }
+func (c *Config) ChatMinutes() int { return max(c.getInt("nimo.chat_minutes", 60), 1) }
 
 // ── Identity (env: who the bot talks to) ─────────────────────────────────
 
@@ -392,12 +447,13 @@ func (c *Config) dataPath(parts ...string) string {
 	return filepath.Join(append([]string{c.DataDir()}, parts...)...)
 }
 
-func (c *Config) EventsFile() string  { return c.dataPath("event.md") }     // shared with Kronos
-func (c *Config) PendingFile() string { return c.dataPath("pending.json") } // /event confirmations
-func (c *Config) NoteFile() string    { return c.dataPath("notes.md") }     // /note appends here
-func (c *Config) NotesDir() string    { return c.dataPath("notes") }        // /note --new files
-func (c *Config) LTMFile() string     { return c.dataPath("memory.jsonl") } // long-term facts
-func (c *Config) OutboxDir() string   { return c.dataPath("outbox") }       // Kronos/Trove/CLI -> Omnimo
+func (c *Config) EventsFile() string  { return c.dataPath("event.md") }      // shared with Kronos
+func (c *Config) PendingFile() string { return c.dataPath("pending.json") }  // /event confirmations
+func (c *Config) NoteFile() string    { return c.dataPath("notes.md") }      // /note appends here
+func (c *Config) NotesDir() string    { return c.dataPath("notes") }         // /note --new files
+func (c *Config) LTMFile() string     { return c.dataPath("memory.jsonl") }  // long-term facts
+func (c *Config) SpendFile() string   { return c.dataPath("ai-usage.json") } // what the online AI cost this month
+func (c *Config) OutboxDir() string   { return c.dataPath("outbox") }        // Kronos/Trove/CLI -> Omnimo
 
 // PersonaDir holds the editable personality files (see internal/persona).
 func (c *Config) PersonaDir() string { return c.dataPath("persona") }

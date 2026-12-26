@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"strings"
+	"time"
 
 	"gitlab.com/niharokz/omnimo/internal/platform"
 )
@@ -30,6 +31,15 @@ func (b *Bot) handlePlainText(ctx context.Context, u platform.Update) {
 		u.Args = strings.Fields(u.Text)
 		b.handleNote(ctx, u)
 	default:
+		// "Dentist Friday 5pm" is a new event: read without an AI, saved only with a tap.
+		if intent, ok := b.plainEvent(u.Text, time.Now()); ok {
+			b.propose(u, intent)
+			return
+		}
+		if remindRe.MatchString(u.Text) && !strings.Contains(u.Text, "?") {
+			b.changeEvent(ctx, u, u.Text, "add")
+			return
+		}
 		u.Args = strings.Fields(u.Text)
 		b.handleNimo(ctx, u)
 	}

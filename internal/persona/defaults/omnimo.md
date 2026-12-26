@@ -15,14 +15,20 @@ Hey {{user}}, I'm Nimo. Ask me anything with /nimo, capture a thought with /note
 ## help
 Nimo — your personal AI companion
 
-/nimo <question>          ask anything (routed context + persona)
-/nimo -e <request>        add/edit/delete an event via natural language
-/nimo --offline <q>       (also -of) Ollama-only, patient, shows live thinking
+Just write:
+Dentist Friday 5pm        a new event, saved after a tap on Save
+What is due this week?    Nimo looks in your events
+What did I note about the bike?   Nimo looks in your notes, here on the server
+And next week?            he still knows what you talked about
+
+/nimo <question>          the same as just writing
+/nimo -e <request>        change or delete an event in your own words
+/nimo --offline <q>       (also -of) Ollama only, nothing goes online
 /note <text>              (also /n) quick capture, reacts instead of replying
 /note --new <text>        (also -n) new timestamped note file instead of appending
 /event --list             (also /e) list active events
-/event --add <text>       add an event via natural language
-/event --edit <text>      edit an event via natural language
+/event <text>             new event: a name and a day
+/event --edit <text>      change an event in your own words
 /event --close <id>       close an event by id or title
 /event --delete <id>      delete an event
 /event --confirm/--cancel confirm or discard a pending change

@@ -24,84 +24,75 @@ type Client struct {
 }
 
 func New(cfg *config.Config) *Client {
-	return &Client{cfg: cfg, http: &http.Client{Timeout: 60 * time.Second}}
+	return &Client{cfg: cfg, http: &http.Client{}}
 }
 
 func (c *Client) Name() string { return c.cfg.OnlineProvider() }
 
-type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-func (c *Client) Ask(ctx context.Context, prompt, system string, tier ai.Tier) (string, error) {
+// Ask sends one request. It tries once more only when the provider was too
+// busy to start: a call that may have been charged is never repeated.
+func (c *Client) Ask(ctx context.Context, r ai.Request) (string, ai.Usage, error) {
 	model := c.cfg.OnlineModelFast()
-	if tier == ai.TierDeep {
+	if r.Tier == ai.TierDeep {
 		model = c.cfg.OnlineModelDeep()
 	}
 	if model == "" {
-		return "", fmt.Errorf("deepseek: no online model configured for tier %q", tier)
+		return "", ai.Usage{}, &ai.RefusedError{Msg: fmt.Sprintf("no online model configured for tier %q", r.Tier)}
 	}
-
-	var messages []chatMessage
-	if system != "" {
-		messages = append(messages, chatMessage{Role: "system", Content: system})
-	}
-	messages = append(messages, chatMessage{Role: "user", Content: prompt})
 
 	payload := map[string]any{
 		"model":       model,
-		"messages":    messages,
+		"messages":    r.Messages(),
 		"stream":      false,
 		"temperature": c.cfg.OnlineTemperature(),
 	}
+	if r.MaxTokens > 0 {
+		payload["max_tokens"] = r.MaxTokens
+	}
+	if r.JSON {
+		payload["response_format"] = map[string]string{"type": "json_object"}
+		payload["temperature"] = 0
+	}
+	if c.cfg.OnlineProvider() == "deepseek" { // on by default there: slower, and its thoughts are charged
+		payload["thinking"] = map[string]string{"type": "disabled"}
+	}
 
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		text, retryable, err := c.doRequest(ctx, payload)
-		if err == nil {
-			return text, nil
-		}
-		lastErr = err
-		if !retryable {
-			break
-		}
+	text, usage, again, err := c.doRequest(ctx, payload)
+	if again {
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(time.Duration(5*(attempt+1)) * time.Second):
+			return "", ai.Usage{}, err
+		case <-time.After(retryWait):
 		}
+		text, usage, _, err = c.doRequest(ctx, payload)
 	}
-	return "", fmt.Errorf("deepseek: failed after retries: %w", lastErr)
+	return text, usage, err
 }
 
-func (c *Client) doRequest(ctx context.Context, payload map[string]any) (text string, retryable bool, err error) {
+// retryWait is the pause before the second try. A variable for the tests.
+var retryWait = 2 * time.Second
+
+func (c *Client) doRequest(ctx context.Context, payload map[string]any) (text string, usage ai.Usage, again bool, err error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", false, err
+		return "", usage, false, err
 	}
-	url := c.cfg.OnlineBaseURL() + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.OnlineBaseURL()+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return "", false, err
+		return "", usage, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.cfg.OnlineAPIKey())
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", true, err
+		return "", usage, false, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return "", true, fmt.Errorf("rate limited (429)")
-	}
-	if resp.StatusCode >= 500 {
-		return "", true, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
 	if resp.StatusCode != http.StatusOK {
-		return "", false, fmt.Errorf("HTTP %d", resp.StatusCode)
+		busy := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		return "", usage, busy, &ai.RefusedError{Msg: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
 
 	var parsed struct {
@@ -109,15 +100,26 @@ func (c *Client) doRequest(ctx context.Context, payload map[string]any) (text st
 			Message struct {
 				Content string `json:"content"`
 			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
+		Usage struct {
+			Prompt     int64 `json:"prompt_tokens"`
+			Cached     int64 `json:"prompt_cache_hit_tokens"`
+			Completion int64 `json:"completion_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return "", false, fmt.Errorf("decoding response: %w", err)
+		return "", usage, false, fmt.Errorf("decoding response: %w", err)
 	}
-	if len(parsed.Choices) == 0 {
-		return "", false, fmt.Errorf("empty choices in response")
+	usage = ai.Usage{Input: parsed.Usage.Prompt - parsed.Usage.Cached, Cached: parsed.Usage.Cached, Output: parsed.Usage.Completion}
+	if len(parsed.Choices) == 0 || strings.TrimSpace(parsed.Choices[0].Message.Content) == "" {
+		return "", usage, false, fmt.Errorf("the answer was empty")
 	}
-	return parsed.Choices[0].Message.Content, false, nil
+	text = strings.TrimSpace(parsed.Choices[0].Message.Content)
+	if parsed.Choices[0].FinishReason == "length" {
+		text += " …"
+	}
+	return text, usage, false, nil
 }
 
 // Balance is DeepSeek's account balance, as reported for /stats — this is

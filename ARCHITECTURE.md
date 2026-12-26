@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.4.0)
+# omnimo — architecture (v1.4.1)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.
@@ -17,11 +17,11 @@ One Go binary (`omnimo`) with subcommands, run as a container next to Ollama:
 | `omnimo models list\|pull\|rm\|update` | see and manage Ollama models |
 | `omnimo persona show\|path\|reset` | see and manage the personality files |
 | `omnimo health` | PASS/FAIL check of Ollama, Trove, outbox, events |
-| `omnimo version` | prints `1.2.0` (`internal/version`) |
+| `omnimo version` | prints `1.4.1` (`internal/version`) |
 
 Responsibilities: talk to the user on Telegram (`/nimo`, `/note`, `/event`,
-`/done`, `/download`, `/stats`), answer with a local Ollama model (online
-DeepSeek as optional fallback), own the shared `event.md`, and be the **only
+`/done`, `/download`, `/stats`), answer with DeepSeek (optional) or a local
+Ollama model, with private things on Ollama only, own the shared `event.md`, and be the **only
 process that sends Telegram messages** (Kronos, Trove and the CLI hand it
 messages through the outbox folder). `/download` is a thin front-end for
 the separate **Trove** downloader.
@@ -42,15 +42,15 @@ the separate **Trove** downloader.
 | `TZ` | no | compose | timezone (default UTC) |
 | `TELEGRAM_BOT_TOKEN` | yes | `config.TelegramBotToken` | bot token |
 | `TROVE_TOKEN_OMNIMO` | for /download | `config.TroveToken` | Trove Bearer token (never logged) |
-| `NIMO_ONLINE_API_KEY` | if online AI used | `config.OnlineAPIKey` | DeepSeek key |
+| `NIMO_ONLINE_API_KEY` | if online AI used | `config.OnlineAPIKey` | DeepSeek key; empty = every answer comes from Ollama |
 | `ALLOWED_USERS` | yes | `config.AllowedUsers` | numeric Telegram user ids only, comma-separated (merged with the YAML list); usernames are ignored |
 | `NOTIFY_CHAT_ID` | for outbox | `config.NotifyChatID` | chat id that receives outbox messages |
 | `RELAY_APPROVE_DIR` | no | compose only | host folder shared with relay for deploy approvals; its `offers` is mounted read-only, its `answers` writable, at `/approve`. Default: `relay-approve` in `DATA_PATH` |
 | `OMNIMO_USER_NAME` | no (`friend`) | `config.UserName` | fills `{{user}}` in persona files |
 | `OMNIMO_USER_NICKNAMES` | no | `config.PersonaNicknames` | comma list Nimo may use |
 | `OLLAMA_MODEL_FAST`, `OLLAMA_MODEL_DEEP` | no | `config.ModelFast/ModelDeep` | override `ai.ollama.models.*` |
-| `OLLAMA_MEM_LIMIT_GB` | no (12) | compose + `config.OllamaMemLimitGB` | RAM cap for the ollama container and the auto-pull guard |
-| `OLLAMA_CPUS`, `OLLAMA_NUM_THREADS` | no | compose (ollama service) | CPU limits |
+| `OLLAMA_MAX_GB` | no (6) | compose + `config.OllamaMemLimitGB` | RAM cap for the ollama container; a bigger model is neither pulled nor used. Before 1.4.1 `OLLAMA_MEM_LIMIT_GB`: not read any more, so that an old 12 does not lift the limit |
+| `OLLAMA_CPUS` | no (3.0) | compose (ollama service) | CPU limit; the threads of one answer are `ai.ollama.threads` |
 | `OMNIMO_DATA_DIR` | fixed `/data` | `config.DataDir` | set by compose; container-internal, not a user setting |
 | `OMNIMO_APPROVE_DIR` | fixed `/approve` | `config.ApproveDir` | container-internal; not set by compose |
 | `NIMO_CONFIG`, `OMNIMO_CONFIG` | fixed | `config.ResolveConfigPaths` | set by compose to `/app/config/*.yml` |
@@ -64,7 +64,8 @@ not leak other stacks' secrets into it.
 | Path in `/data` | Written by | Notes |
 |---|---|---|
 | `event.md` (+ `event.md.lock`) | `internal/events` — **shared with Kronos and Natlas v2** | see "Shared events file" |
-| `pending.json` | `internal/events` | `/nimo -e` change awaiting `/event --confirm` |
+| `pending.json` | `internal/events` | a change that waits for Save or `/event --confirm`, one per user |
+| `ai-usage.json` (+ `.lock`) | `internal/brain/budget.go` | what the online AI cost this month |
 | `notes.md` | `bot/note.go` | `/note` appends one line each |
 | `notes/` | `bot/note.go` | `/note --new` writes one file per note |
 | `memory.jsonl` | `internal/persona` | long-term facts, one JSON object per line |
@@ -81,10 +82,11 @@ re-read on **every message** — edit, save, done; no restart.
 
 - **`nimo.md` — the AI persona.** The system prompt. HTML comments and the
   first `# title` line are stripped; `{{user}}` becomes `OMNIMO_USER_NAME`.
-  `Persona.BuildSystemPrompt` appends date/time, a nickname
+  `Persona.BuildSystemPrompt` (for Ollama) appends fixed rules (the AI knows only what
+  stands under CONTEXT and never says that it saved something), date/time, a nickname
   (`OMNIMO_USER_NICKNAMES`), mood (`strict`/`hyped`/`warm`, from overdue events
-  and the closing streak), the 3 newest long-term facts and any routed
-  context. Missing or empty file → embedded default.
+  and the closing streak), the 3 newest long-term facts and the context.
+  `BuildOnlinePrompt` is the same without facts and nickname. Missing or empty file → embedded default.
 - **`omnimo.md` — the bot voice.** One `## key` section per message: `start`,
   `help`, `denied`, `error`, `slowdown` (`{{seconds}}`). `persona.Voice.Text(key,
   vars)`; a missing or empty section falls back to the default for that key.
@@ -111,10 +113,12 @@ cmd/omnimo/               main.go (dispatch, serve, ask, notify) · health.go ·
 internal/
   version/                 Version constant
   config/                  .env + two YAML files -> typed accessors; data layout; ResolveConfigPaths
-  ai/                      Tier/Mode types + Provider/StreamingProvider interfaces
+  ai/                      Request, Message, Usage, Tier + the Provider interface
   ai/providers/ollama/     chat/stream, list/pull/delete, RAM-aware EnsureModels
   ai/providers/deepseek/   OpenAI-compatible online provider + account balance
-  brain/                   interactive/background mode, fast/deep tier, online fallback
+  brain/                   brain.go: online or Ollama, what is private · guard.go: memory, relay, one at a time ·
+                           budget.go: the month's money
+  when/                    day, time and repetition in a short text, without AI
   persona/                 persona.go (prompt, mood, LTM) · files.go (embed, seed, reset) · voice.go · defaults/
   platform/                Adapter interface, Keyboard/Button/Update/Callback types, registry
   platform/adapters/       telegram (live) · discord, line (stubs)
@@ -144,21 +148,23 @@ panic recovery; every command has its own file:
 ```
 bot.go        Bot struct, New, Start, isAllowed, deny, handleCallback, panic recovery
 start.go      /start, /help (text from persona/omnimo.md)
-nimo.go       /nimo, --offline, -e dispatch, per-user cooldown, fact extraction
+nimo.go       /nimo, --offline, -e dispatch, answer(), per-user cooldown, fact extraction
+chat.go       the last questions and answers (memory only), public and private turns
+know.go       the events and notes that belong to a question
 note.go       /note, /n (append and --new/-n file modes)
-event.go      /event, /e, parseEditIntent (shared with /nimo -e), confirm/cancel
+event.go      /event, /e, plain-text events, preview with Save/Cancel (ev:save|cancel:<code>), confirm/cancel
 done.go       /done
 download.go   /download, /d: Trove front-end, status lines, buttons, dl:<action>:<id> callbacks
-stats.go      /stats (+ DeepSeek balance line)
+stats.go      /stats (+ the month's spending and the DeepSeek balance)
 status.go     /status (approve.Courier.Status; refuses everyone but the owner)
 relay.go      /apps /link /back /offer /restart /logs /clean (approve.Courier.Command; the same)
-plaintext.go  plain-text routing, unknown-command fallback
+plaintext.go  plain-text routing: note, new event or Nimo; unknown-command fallback
 router.go     /nimo context routing (keywords -> files, config context.*)
 helpers.go    stateless text/JSON helpers
 ```
 
-`parseEditIntent` lives in `event.go` (not `nimo.go`) because it is about the
-events schema and is used identically by `/event --add/--edit`.
+`changeEvent` lives in `event.go` (not `nimo.go`) because it is about the
+events schema and is used identically by `/event <text>`, `--add`, `--edit` and `/nimo -e`.
 
 ## Core interfaces
 
@@ -166,11 +172,11 @@ events schema and is used identically by `/event --add/--edit`.
 ```go
 type Provider interface {
     Name() string
-    Ask(ctx context.Context, prompt, system string, tier Tier) (string, error)
+    Ask(ctx context.Context, r Request) (string, Usage, error)
 }
 ```
 `ollama.Client` and `deepseek.Client` both implement it. Ollama additionally
-implements `ai.StreamingProvider` (`AskStream`) for `/nimo --offline`.
+has `AskStream`, for the live text.
 
 **`platform.Adapter`** (`internal/platform/adapter.go`):
 ```go
@@ -188,23 +194,61 @@ struct of plain funcs that `bot.Bot.Start` registers once, each wrapped
 with panic recovery; the adapter's job is pure translation (platform event
 → `Update`/`Callback` → call the matching handler).
 
-## Interactive vs background mode (`internal/brain/brain.go`)
+## How a question is answered (`internal/bot/nimo.go`, `internal/brain/`)
 
-Every AI call carries an `ai.Mode`:
+```
+message ─▶ note?  new event?  else a question
+             know.go: events and notes that match (plain code)
+             private? ──yes──────────────────────────┐
+               │ no                                  ▼
+             DeepSeek ──fails, or budget used up──▶ Ollama ◀── guard.go
+```
 
-- **`ModeInteractive`** — someone's waiting (`/nimo`, `/nimo -e`, `omnimo
-  ask`). Ollama gets `ai.ollama.interactive_timeout_seconds` (default 15s);
-  on timeout/failure, falls back online only if `ai.online.auto_fallback`
-  is switched on (default off).
-- **`ModeBackground`** — nobody's watching (`/nimo --offline`, `omnimo ask
-  --offline`). Ollama only, up to `ai.ollama.background_timeout_seconds`
-  (default 900s), never falls back online.
+`Brain.Answer` is for a person who waits, `Background` for the briefing and the
+search for facts (Ollama only), `AskStream` for `--offline` (Ollama only).
 
-`ai.online.enabled: true` makes interactive calls always go online.
-Background calls (briefing commentary, memory extraction, `--offline`)
-stay on Ollama whatever is configured, and every online request is logged. This mapping (which call path uses which mode) is fixed in
-`internal/bot`'s handlers, not configurable per-call beyond the explicit
-`--offline` flag.
+**What may go online**: the question, the public turns of the conversation, the
+persona text, and title, date, repetition and priority of events that match.
+**What never does**: notes, remembered facts, the nickname, `context.files`, the
+`note` of an event, the briefing, and a question that has one of
+`ai.private_words` or something that looks like a key (`Brain.IsPrivate`, checked
+in the brain itself whatever the caller says). A question that matches notes,
+facts or files is private; so is a short follow-up within 10 minutes after a
+private answer. A private turn is left out of the conversation that goes online.
+When DeepSeek fails, Ollama gets the *public* prompt: its answer may go online
+later as part of the conversation.
+
+**Events** (`know.go`): `when.Span` turns "this week" or "on Friday" into days, and
+each line has its weekday and distance worked out, because models are bad at
+dates. An event is also found by a word of its title. **Notes**: `notes.md` and
+`notes/*.md`, the 5 best lines; they are shown under the answer, at once while
+Ollama still works, and alone when it cannot.
+
+**When Ollama may start** (`guard.go`, for every call without exception):
+
+| Rule | How |
+|---|---|
+| relay does nothing | no `now=` line in `offers/.status` that is younger than 60 s. It is looked at every 3 s while an answer is written: relay starts → the answer stops and the model is unloaded, also in the two minutes after an answer |
+| the machine stays under `memory_percent` (75) | `/proc/meminfo` in use + size of the model + 0.5 GB; not counted when it is loaded already. Unknown = no |
+| the model fits `OLLAMA_MAX_GB` | its size on the disk + 0.5 GB |
+| one answer at a time | a channel; `omnimo ask` is a process of its own, there `OLLAMA_NUM_PARALLEL=1` does it |
+| 3 cores, out of memory after 2 minutes | `num_thread` and `keep_alive` in each request |
+
+A person is told at once why not. The briefing waits, up to
+`background_timeout_seconds`; the search for facts is left out.
+The 75 % rule decides about the start only: it does not stop what runs.
+
+**Money** (`budget.go`): before a call the most it can cost is booked in
+`ai-usage.json` (under a lock), afterwards the real cost takes its place, with
+the prices of `ai.online.usd_per_million`. No room in
+`budget_usd_per_month`, or a count that cannot be read or written: nothing is
+sent. A call whose answer never came stays booked in full.
+
+**New events without a command** (`event.go`, `internal/when`): "Dentist Friday
+5pm" is read by code, not by an AI, and saved only after a tap. In doubt a
+message is a question. What the code cannot read after `/event`, "remind me" or
+`/nimo -e` goes to the AI; an id it makes up or a date that is none is refused.
+Events have no field for the time, so it stands at the end of the title.
 
 ## Per-user cooldown on /nimo (`internal/bot/nimo.go`)
 
@@ -228,7 +272,7 @@ parsed from its name is pulled anyway with a log note rather than blocked.
 Covered by `internal/ai/providers/ollama/ensure_test.go` (pure function,
 no network).
 
-The budget is `ai.ollama.mem_limit_gb` minus a fixed 2GB headroom for
+The budget is `OllamaMemLimitGB()` minus a fixed 2GB headroom for
 container/runtime overhead. Since `OLLAMA_MAX_LOADED_MODELS=1`, the real
 constraint is per-model size, not the sum of fast+deep. A model that
 doesn't fit is skipped with `skipped-too-large`, logged, and reported as a
@@ -394,8 +438,7 @@ the same thing).
   1. Send the agenda as-is.
   2. Delete the outbox file immediately (agenda delivered — a restart must
      never resend it, even if step 3 below fails or is slow).
-  3. Generate commentary: `brain.Ask(ctx, prompt, system, ai.TierDeep,
-     brain.ModeBackground)` where `system = persona.BuildSystemPrompt("")`
+  3. Generate commentary: `brain.Background(ctx, ai.Request{…}, true)` where `system = persona.BuildSystemPrompt("")`
      and `prompt = config/nimo.yml's briefing.prompt + "\n\nSchedule:\n\n" + agenda`.
   4. Strip `<think>…</think>`; if the result is non-empty, send it as a
      follow-up. A failed/empty AI call is logged and otherwise ignored —
@@ -617,6 +660,8 @@ Trove token.
 
 ## Telegram-specific gotchas
 
+- **Buttons of a preview**: `ev:save:<code>` and `ev:cancel:<code>`, 16 random hex digits per preview: an older
+  preview, a second tap, another user or a group does nothing.
 - **Reactions**: `setMessageReaction` is Bot API 7.0+; the
   `go-telegram-bot-api` library has no typed wrapper for it, so
   `telegram.Adapter.SetReaction` makes a raw HTTP POST instead. Telegram
@@ -665,7 +710,7 @@ taking the whole `omnimo` process down.
 | `/start`, `/help` | — | `bot.handleStart` / `handleHelp` (`start.go`) |
 | `/nimo [-e\|--offline] <text>` | — | `bot.handleNimo` (`nimo.go`) → `handleNimoEdit` / `handleNimoOffline` |
 | `/note <text>` / `/note --new\|-n <text>` | `/n` | `bot.handleNote` (`note.go`) |
-| `/event --list/--add/--edit/--close/--done/--delete/--confirm/--cancel` | `/e` | `bot.handleEvent` (`event.go`) |
+| `/event <text>`, `/event --list/--add/--edit/--close/--done/--delete/--confirm/--cancel` | `/e` | `bot.handleEvent` (`event.go`) |
 | `/done [id or title]` | — | `bot.handleDone` (`done.go`) (+ `done:<id>` callback) |
 | `/download [<link(s)>] [--audio\|-a] [--history]` | `/d` | `bot.handleDownload` (`download.go`) (+ `dl:<action>:<id>` callback) |
 | Deploy / Cancel / Details buttons | — | `approve.Courier.Tap` (`rl:<id>:<d\|c\|i>:<code>` callback) |
@@ -708,21 +753,23 @@ purpose is in the package map and sections above; tests sit next to code as
 - `cmd/omnimo/main.go`: main usage cmdServe ensureModelsInBackground notifyFirstAllowedUser cmdAsk preview stripThinkingCLI cmdNotify
 - `cmd/omnimo/models.go`: cmdModels configuredModels pullModel modelsList orNone
 - `cmd/omnimo/persona.go`: cmdPersona
-- `internal/ai/provider.go`: Tier Mode Provider StreamingProvider unavailableError unavailableError.Error NewUnavailableError
-- `internal/ai/providers/deepseek/deepseek.go`: Client New Client.Name chatMessage Client.Ask Client.doRequest BalanceInfo Balance Client.GetBalance
-- `internal/ai/providers/ollama/ensure.go`: EnsureResult EnsureModels estimateSizeGB
-- `internal/ai/providers/ollama/ollama.go`: Client New Client.Name Client.modelFor Client.Ask Client.AskStream chatMessage chatRequest chatStreamChunk Client.chat ModelInfo Client.ListModels PullProgress Client.Pull Client.Delete
+- `internal/ai/provider.go`: Tier Message Request Request.Messages Usage Provider RefusedError RefusedError.Error unavailableError unavailableError.Error NewUnavailableError
+- `internal/ai/providers/deepseek/deepseek.go`: Client New Client.Name Client.Ask Client.doRequest BalanceInfo Balance Client.GetBalance
+- `internal/ai/providers/ollama/ensure.go`: EnsureResult EnsureModels EstimateSizeGB estimateSizeGB
+- `internal/ai/providers/ollama/ollama.go`: Client New Client.Name Client.ModelFor Client.Ask chatRequest chatStreamChunk Client.AskStream ModelInfo Client.ListModels Client.Loaded Client.Unload Client.models PullProgress Client.Pull Client.Delete
 - `internal/approve/approve.go`: Chat Courier New newCourier Courier.Start every Courier.owner Courier.mine offer offer.hasButtons offer.isLate offer.words offer.keyboard trial Courier.load units readSmall Courier.pass Courier.sentFile Courier.show Courier.place Courier.readNotes Courier.reused Courier.tidy Owns Courier.Tap Courier.tap Courier.tapped Courier.sendDetails writeAnswer
 - `internal/approve/card.go`: card loadCard commandButtons card.text held Courier.cardFile Courier.hold Courier.keep Courier.byOffer Courier.hasCards Courier.hush exists isGone Courier.cardPass Courier.showCard Courier.endCard Courier.over Courier.empty Courier.drop Courier.dropCards offer.isTrial Courier.updateCard firstWord Courier.trialPass
 - `internal/approve/command.go`: Courier.Command Courier.react Courier.command asked Courier.cmdFile Courier.loadAsked Courier.keepAsked Courier.forget Courier.reply Courier.answerNow Courier.commandPass Courier.isDone
 - `internal/approve/look.go`: look isTrouble headline minutes left bar
 - `internal/approve/report.go`: readLines last unix took status Courier.readStatus status.isStale status.day status.silentSince status.deploys words status.text status.nowLine status.lastLines waitWord Courier.Status progress loadProgress progress.text progress.state live Courier.progressFile Courier.progressPass Courier.showProgress Courier.tidyProgress
 - `internal/bot/bot.go`: Bot New Bot.Start Bot.recoverUpdate Bot.recoverCallback Bot.isAllowed Bot.deny Bot.handleCallback
+- `internal/bot/chat.go`: chats turn newChats chats.add chats.recent public local messages followsPrivate
 - `internal/bot/done.go`: Bot.handleDone
 - `internal/bot/download.go`: Bot.handleDownload splitDownloadFlags duplicateLine Bot.listDownloads Bot.renderOpenList Bot.listHistory Bot.handleDownloadCallback statusLine jobTitle truncateRunes formatBytes formatSpeed formatETA jobButtons
-- `internal/bot/event.go`: Bot.parseEditIntent Bot.handleEvent Bot.closeEvent eventsBusyText Bot.confirmPending Bot.cancelPending
-- `internal/bot/helpers.go`: headBytes tailBytes stripThinking extractJSON parseFactJSON asString
-- `internal/bot/nimo.go`: Bot.handleNimo Bot.checkCooldown Bot.handleNimoOffline Bot.extractAndStoreFact Bot.handleNimoEdit
+- `internal/bot/event.go`: Bot.changeEvent Bot.readEvent Bot.plainEvent Bot.propose Bot.handleEventCallback Bot.apply Bot.parseEditIntent Bot.handleEvent Bot.closeEvent eventsBusyText Bot.confirmPending Bot.cancelPending
+- `internal/bot/helpers.go`: headBytes tailBytes stripThinking extractJSON parseFactJSON asString plainText
+- `internal/bot/know.go`: known known.private Bot.know known.public known.all known.found eventLines eventLine note Bot.noteLines readTail oneLine contentWords hits alike
+- `internal/bot/nimo.go`: Bot.handleNimo Bot.answer Bot.localPrompt worthRemembering Bot.checkCooldown Bot.handleNimoOffline Bot.extractAndStoreFact Bot.handleNimoEdit
 - `internal/bot/note.go`: Bot.handleNote Bot.appendNote Bot.saveNewNote Bot.ackNote
 - `internal/bot/plaintext.go`: Bot.handlePlainText Bot.handleUnknown
 - `internal/bot/relay.go`: Bot.handleRelay
@@ -730,13 +777,15 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/bot/start.go`: Bot.handleStart Bot.handleHelp
 - `internal/bot/stats.go`: Bot.handleStats Bot.deepseekUsageLine
 - `internal/bot/status.go`: Bot.handleStatus
-- `internal/brain/brain.go`: Brain New Brain.onlineProvider Brain.Ask Brain.askOnline Brain.AskStream Mode
-- `internal/config/config.go`: Config Load ResolveConfigPaths Config.Reload loadInto Config.Get Config.getString Config.getBool Config.getInt Config.getFloat Config.getAnySlice envString splitList Config.TelegramBotToken Config.OnlineAPIKey Config.allowedEntries isNumericID Config.AllowedUsers Config.IgnoredAllowedEntries Config.Validate Config.PlatformActive Config.OllamaHost Config.ModelFast Config.ModelDeep Config.InteractiveTimeoutSeconds Config.BackgroundTimeoutSeconds Config.OllamaEditIntervalSeconds Config.OllamaAutoPull Config.OllamaMemLimitGB Config.OnlineEnabled Config.OnlineAutoFallback Config.OnlineProvider Config.OnlineBaseURL Config.OnlineTemperature Config.OnlineModelFast Config.OnlineModelDeep Config.BackendEmoji Config.NimoCooldownSeconds Config.NimoOfflineCooldownSeconds Config.UserName Config.PersonaNicknames Config.DataDir Config.ApproveDir Config.dataPath Config.EventsFile Config.PendingFile Config.NoteFile Config.NotesDir Config.LTMFile Config.OutboxDir Config.PersonaDir Config.NimoPersonaFile Config.OmnimoVoiceFile Config.ContextFiles Config.ContextKeywords Config.ContextMaxChars Config.EventDefault Config.PendingTTLSeconds Config.TroveURL Config.TroveTimeoutSeconds Config.TroveToken Config.ReactionNimoAck Config.ReactionNote Config.ReactionDownloadAck Config.ReactionEvent Config.ReactionStatsAck RoutingRule Config.MessageRouting Config.OutboxPollSeconds Config.OutboxMaxAgeHours Config.NotifyChatID Config.BriefingPrompt
-- `internal/events/events.go`: sanitizeID SlugID cleanStatus normalizeFrequency normalizePriority Event Data Store NewStore fileFormat BusyError BusyError.Error Store.busyError Store.withLock Store.Load Store.LoadOrEmpty Store.write Store.ListActiveText Store.Append Store.HasActive Store.Close Store.CloseExact Store.closeMatch Store.Edit Store.FormatPreview PendingIntent Store.LoadPending Store.SavePending Store.SetPending Store.PopPending
+- `internal/brain/brain.go`: Brain New Question Answer BusyError BusyError.Error Brain.Answer Brain.Background Brain.AskStream Brain.askOnline Brain.IsPrivate
+- `internal/brain/budget.go`: Spend budgetError budgetError.Error Brain.Spent Brain.change Brain.price Brain.reserve
+- `internal/brain/guard.go`: guard newGuard guard.relayWork guard.memory guard.blocked same Brain.local Brain.localOnce guard.freeForRelay
+- `internal/config/config.go`: Config Load ResolveConfigPaths Config.Reload loadInto Config.Get Config.getString Config.getBool Config.getInt Config.getFloat Config.getAnySlice envString splitList Config.TelegramBotToken Config.OnlineAPIKey Config.allowedEntries isNumericID Config.AllowedUsers Config.IgnoredAllowedEntries Config.Validate Config.PlatformActive Config.OllamaHost Config.ModelFast Config.ModelDeep Config.InteractiveTimeoutSeconds Config.BackgroundTimeoutSeconds Config.OllamaEditIntervalSeconds Config.OllamaAutoPull Config.OllamaMemLimitGB Config.OllamaMemoryPercent Config.OllamaThreads Config.OllamaKeepAlive Config.OllamaContextTokens Config.OnlineEnabled Config.OnlineReady Config.OnlineTimeoutSeconds Config.OnlineMaxTokens Config.OnlineBudgetUSD Config.OnlinePrice Config.PrivateWords Config.OnlineProvider Config.OnlineBaseURL Config.OnlineTemperature Config.OnlineModelFast Config.OnlineModelDeep Config.BackendEmoji Config.NimoCooldownSeconds Config.NimoOfflineCooldownSeconds Config.ChatTurns Config.ChatMinutes Config.UserName Config.PersonaNicknames Config.DataDir Config.ApproveDir Config.dataPath Config.EventsFile Config.PendingFile Config.NoteFile Config.NotesDir Config.LTMFile Config.SpendFile Config.OutboxDir Config.PersonaDir Config.NimoPersonaFile Config.OmnimoVoiceFile Config.ContextFiles Config.ContextKeywords Config.ContextMaxChars Config.EventDefault Config.PendingTTLSeconds Config.TroveURL Config.TroveTimeoutSeconds Config.TroveToken Config.ReactionNimoAck Config.ReactionNote Config.ReactionDownloadAck Config.ReactionEvent Config.ReactionStatsAck RoutingRule Config.MessageRouting Config.OutboxPollSeconds Config.OutboxMaxAgeHours Config.NotifyChatID Config.BriefingPrompt
+- `internal/events/events.go`: sanitizeID SlugID cleanStatus normalizeFrequency normalizePriority Event Data Store NewStore fileFormat BusyError BusyError.Error Store.busyError Store.withLock Store.Load Store.LoadOrEmpty Store.write Store.ListActiveText Store.Append Store.HasActive Store.Close Store.CloseExact Store.closeMatch Store.Edit Store.FormatPreview PendingIntent Store.LoadPending Store.SavePending Store.SetPending Store.PopPending Store.PopPendingToken Store.popPending
 - `internal/filelock/filelock.go`: Lock
 - `internal/outbox/outbox.go`: Message Write Sender Processor New Processor.Start Processor.loop Processor.ProcessOnce Processor.processOnce Processor.processFileSafe Processor.processFile Processor.finish Processor.wasDelivered Processor.setDelivered Processor.commentarySafe Processor.sendBriefingCommentary Processor.send Processor.moveToFailed Processor.recentlyFailed Processor.markFailed Processor.clearFailure stripThinking
 - `internal/persona/files.go`: Default Path Seed Reset render
-- `internal/persona/persona.go`: Persona New Persona.Load timeOfDay Persona.randomNickname Streak Persona.computeStreak isOverdue stripTime Persona.MoodLabel Fact Persona.AppendFact Persona.LoadFacts Persona.BuildSystemPrompt
+- `internal/persona/persona.go`: Persona New Persona.Load timeOfDay Persona.randomNickname Streak Persona.computeStreak isOverdue stripTime Persona.MoodLabel Fact Persona.AppendFact Persona.LoadFacts Persona.BuildSystemPrompt Persona.BuildFactsPrompt Persona.BuildOnlinePrompt Persona.prompt
 - `internal/persona/voice.go`: Voice NewVoice Voice.Text sections
 - `internal/platform/adapter.go`: Button Keyboard Message Callback Update CommandHandlers Adapter APIError APIError.Error WaitFor Refused ErrNotImplemented ErrNotImplemented.Error
 - `internal/platform/adapters/discord/discord.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
@@ -746,3 +795,4 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/stats/stats.go`: Report Collect readMemInfo readLoadAvg readUptime readTemp diskUsage Report.Format formatDuration
 - `internal/trove/trove.go`: Job AddRequest AddResult APIError APIError.Error IsUnauthorized IsConflict IsNotFound hasStatus Client New Client.String Client.BaseURL Client.Add Client.List Client.Action Client.Delete Client.Health Client.do
 - `internal/version/version.go`: —
+- `internal/when/when.go`: Found re Day weekday month Parse Span Away

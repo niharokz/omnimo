@@ -47,6 +47,8 @@ type Bot struct {
 	cooldownMu      sync.Mutex
 	lastNimo        map[string]time.Time
 	lastNimoOffline map[string]time.Time
+
+	chats *chats // the last questions and answers, so that a follow-up works
 }
 
 func New(cfg *config.Config, br *brain.Brain, adapter platform.Adapter) *Bot {
@@ -61,6 +63,7 @@ func New(cfg *config.Config, br *brain.Brain, adapter platform.Adapter) *Bot {
 		adapter:         adapter,
 		lastNimo:        map[string]time.Time{},
 		lastNimoOffline: map[string]time.Time{},
+		chats:           newChats(cfg),
 	}
 	b.trove = trove.New(cfg.TroveURL(), cfg.TroveToken(),
 		time.Duration(cfg.TroveTimeoutSeconds())*time.Second)
@@ -143,12 +146,16 @@ func (b *Bot) deny(u platform.Update) {
 	_, _ = b.adapter.SendMessage(u.ChatID, b.voice.Text("denied", nil), nil)
 }
 
-// ── Callback queries: rl:… (approvals), done:<id>, dl:<action>:<id> ─────
+// ── Callback queries: rl:… (approvals), ev:<save|cancel>:<code>, done:<id>, dl:<action>:<id> ─────
 
 func (b *Bot) handleCallback(ctx context.Context, cb platform.Callback) {
 	// Deploy approvals first and on their own: stricter checks, no AI.
 	if approve.Owns(cb.Data) {
 		b.approve.Tap(cb)
+		return
+	}
+	if strings.HasPrefix(cb.Data, "ev:") && b.cfg.AllowedUsers()[cb.UserID] {
+		b.handleEventCallback(cb)
 		return
 	}
 	defer func() { _ = b.adapter.AnswerCallback(cb.CallbackID, "") }()

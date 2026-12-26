@@ -17,10 +17,8 @@ import (
 	"gitlab.com/niharokz/omnimo/internal/config"
 )
 
-// Client is an ai.Provider and ai.StreamingProvider backed by a local Ollama
-// instance. It re-reads model names from config on every call, so a config
-// reload (e.g. after an auto-pull) takes effect on the next request without
-// a restart.
+// Client is an ai.Provider backed by a local Ollama instance. It re-reads
+// model names and limits from config on every call.
 type Client struct {
 	cfg  *config.Config
 	http *http.Client
@@ -32,30 +30,28 @@ func New(cfg *config.Config) *Client {
 
 func (c *Client) Name() string { return "ollama" }
 
-func (c *Client) modelFor(tier ai.Tier) string {
+// ModelFor is the configured model of a tier.
+func (c *Client) ModelFor(tier ai.Tier) string {
 	if tier == ai.TierDeep {
 		return c.cfg.ModelDeep()
 	}
 	return c.cfg.ModelFast()
 }
 
-func (c *Client) Ask(ctx context.Context, prompt, system string, tier ai.Tier) (string, error) {
-	return c.chat(ctx, c.modelFor(tier), system, prompt, nil)
+func (c *Client) Ask(ctx context.Context, r ai.Request) (string, ai.Usage, error) {
+	text, err := c.AskStream(ctx, r, nil)
+	return text, ai.Usage{}, err
 }
 
-func (c *Client) AskStream(ctx context.Context, prompt, system string, tier ai.Tier, onChunk func(string)) (string, error) {
-	return c.chat(ctx, c.modelFor(tier), system, prompt, onChunk)
-}
-
-type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
+// chatRequest carries the limits with every call: the server's own settings
+// for threads are not honoured by every version of Ollama.
 type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
-	Stream   bool          `json:"stream"`
+	Model     string         `json:"model"`
+	Messages  []ai.Message   `json:"messages"`
+	Stream    bool           `json:"stream"`
+	Format    string         `json:"format,omitempty"`
+	KeepAlive string         `json:"keep_alive"`
+	Options   map[string]any `json:"options"`
 }
 
 type chatStreamChunk struct {
@@ -66,21 +62,25 @@ type chatStreamChunk struct {
 	Error string `json:"error"`
 }
 
-// chat always asks Ollama to stream (simplest single code path); when
-// onChunk is nil the caller just gets the final accumulated text, same as a
-// non-streaming call. The timeout/patience window is entirely the caller's
-// responsibility via ctx — this function never imposes its own.
-func (c *Client) chat(ctx context.Context, model, system, prompt string, onChunk func(string)) (string, error) {
+// AskStream always asks Ollama to stream (simplest single code path). onChunk
+// gets the full text so far each time new tokens arrive; nil = only the final
+// text. The patience window is entirely the caller's, via ctx.
+func (c *Client) AskStream(ctx context.Context, r ai.Request, onChunk func(string)) (string, error) {
+	model := c.ModelFor(r.Tier)
 	if model == "" {
 		return "", fmt.Errorf("ollama: no model configured for this tier")
 	}
-	var messages []chatMessage
-	if system != "" {
-		messages = append(messages, chatMessage{Role: "system", Content: system})
+	cr := chatRequest{Model: model, Messages: r.Messages(), Stream: true,
+		KeepAlive: fmt.Sprintf("%ds", int(c.cfg.OllamaKeepAlive().Seconds())),
+		Options:   map[string]any{"num_thread": c.cfg.OllamaThreads(), "num_ctx": c.cfg.OllamaContextTokens()}}
+	if r.JSON {
+		cr.Format = "json"
+		cr.Options["temperature"] = 0
 	}
-	messages = append(messages, chatMessage{Role: "user", Content: prompt})
-
-	body, err := json.Marshal(chatRequest{Model: model, Messages: messages, Stream: true})
+	if r.MaxTokens > 0 {
+		cr.Options["num_predict"] = r.MaxTokens
+	}
+	body, err := json.Marshal(cr)
 	if err != nil {
 		return "", fmt.Errorf("ollama: encoding request: %w", err)
 	}
@@ -123,7 +123,7 @@ func (c *Client) chat(ctx context.Context, model, system, prompt string, onChunk
 			}
 		}
 		if chunk.Done {
-			break
+			return full.String(), nil
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -132,7 +132,7 @@ func (c *Client) chat(ctx context.Context, model, system, prompt string, onChunk
 		}
 		return full.String(), fmt.Errorf("ollama: reading stream: %w", err)
 	}
-	return full.String(), nil
+	return full.String(), fmt.Errorf("ollama: the answer stopped in the middle")
 }
 
 // ── Model management ───────────────────────────────────────────────────
@@ -143,8 +143,34 @@ type ModelInfo struct {
 	ModifiedAt time.Time `json:"modified_at"`
 }
 
+// ListModels returns the models on the disk, Loaded those in memory now.
 func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.OllamaHost()+"/api/tags", nil)
+	return c.models(ctx, "/api/tags")
+}
+
+func (c *Client) Loaded(ctx context.Context) ([]ModelInfo, error) { return c.models(ctx, "/api/ps") }
+
+// Unload takes a model out of memory at once.
+func (c *Client) Unload(ctx context.Context, model string) error {
+	body, _ := json.Marshal(map[string]any{"model": model, "keep_alive": 0})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.OllamaHost()+"/api/generate", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return ai.NewUnavailableError(fmt.Sprintf("ollama: unload failed: %v", err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("ollama: unload HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (c *Client) models(ctx context.Context, path string) ([]ModelInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.OllamaHost()+path, nil)
 	if err != nil {
 		return nil, err
 	}

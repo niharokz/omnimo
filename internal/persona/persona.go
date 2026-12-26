@@ -176,20 +176,44 @@ func (p *Persona) LoadFacts(limit int) []Fact {
 	return out
 }
 
-// BuildSystemPrompt assembles the full system prompt: persona, date/time,
-// nickname, mood reading, remembered facts, and optional extra context
-// (e.g. routed note sections for /nimo, or nothing for a plain ask).
+// rules follow the persona in every prompt, whatever the persona file says:
+// what the AI may claim. The code finds the user's things, the AI only words them.
+const rules = `Rules:
+- What you know about the user's own events and notes is only what stands under CONTEXT. If the answer is not there, say that you do not see it. Never invent an event, a date or a note.
+- The dates under CONTEXT are already worked out. Use them as they are.
+- You cannot save, change, delete, restart or deploy anything, and you never say that you did. For a new event the user writes for example "Dentist Friday 5pm", for a note "/note text".
+`
+
+// BuildSystemPrompt assembles the full system prompt for Ollama: persona,
+// rules, date/time, nickname, mood reading, the last remembered facts, and
+// optional extra context (events, notes).
 func (p *Persona) BuildSystemPrompt(extraContext string) string {
+	return p.prompt(extraContext, p.LoadFacts(3), true)
+}
+
+// BuildFactsPrompt is BuildSystemPrompt with more of the remembered facts.
+func (p *Persona) BuildFactsPrompt(extraContext string, facts []Fact) string {
+	return p.prompt(extraContext, facts, true)
+}
+
+// BuildOnlinePrompt is what the online AI is told: no remembered facts and no
+// nickname. The caller gives it a context without notes.
+func (p *Persona) BuildOnlinePrompt(extraContext string) string {
+	return p.prompt(extraContext, nil, false)
+}
+
+func (p *Persona) prompt(extraContext string, facts []Fact, private bool) string {
 	now := time.Now()
 	streak := p.computeStreak()
-	facts := p.LoadFacts(3)
 
 	var b strings.Builder
 	b.WriteString(p.Load())
-	b.WriteString("\n\n")
+	b.WriteString("\n\n" + rules + "\n")
 	fmt.Fprintf(&b, "Current date: %s\n", now.Format("Monday, 02 January 2006"))
 	fmt.Fprintf(&b, "Current time: %s (%s)\n", now.Format("15:04"), timeOfDay(now.Hour()))
-	fmt.Fprintf(&b, "Nickname to use today: %s\n", p.randomNickname())
+	if private {
+		fmt.Fprintf(&b, "Nickname to use today: %s\n", p.randomNickname())
+	}
 	fmt.Fprintf(&b, "Mood reading: %s (streak_days=%d, overdue=%d)\n",
 		p.MoodLabel(), streak.StreakDays, streak.OverdueCount)
 

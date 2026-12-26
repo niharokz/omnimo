@@ -1,10 +1,9 @@
 // Package ai defines the provider abstraction shared by every AI backend
 // (local Ollama, DeepSeek, and any future online provider). Concrete
 // providers live in internal/ai/providers/*; the orchestration that picks
-// between them (interactive vs background mode, fast vs deep tier, fallback
-// rules) lives in internal/brain, which imports this package plus the
-// concrete providers — never the other way around, so there's no import
-// cycle.
+// between them (what may go online, limits, fallback) lives in
+// internal/brain, which imports this package plus the concrete providers —
+// never the other way around, so there's no import cycle.
 package ai
 
 import "context"
@@ -17,17 +16,38 @@ const (
 	TierDeep Tier = "deep"
 )
 
-// Mode controls how patient a call is and whether it may fall back online.
-type Mode string
+// Message is one earlier line of a conversation.
+type Message struct {
+	Role    string `json:"role"` // system | user | assistant
+	Content string `json:"content"`
+}
 
-const (
-	// ModeInteractive: someone is waiting right now. Give Ollama a short
-	// window, then fall back online if configured to.
-	ModeInteractive Mode = "interactive"
-	// ModeBackground: nobody's watching (a scheduled digest, /nimo --offline).
-	// Ollama only, patient, never falls back online.
-	ModeBackground Mode = "background"
-)
+// Request is one call: what to answer, and what the model is told about it.
+type Request struct {
+	System    string
+	History   []Message // oldest first
+	Prompt    string
+	Tier      Tier
+	JSON      bool // the answer must be one JSON object
+	MaxTokens int  // 0 = the provider's own limit
+}
+
+// Messages is the request in the form every chat API takes.
+func (r Request) Messages() []Message {
+	var out []Message
+	if r.System != "" {
+		out = append(out, Message{Role: "system", Content: r.System})
+	}
+	out = append(out, r.History...)
+	return append(out, Message{Role: "user", Content: r.Prompt})
+}
+
+// Usage is what a call cost, in tokens. Zero for a local model.
+type Usage struct {
+	Input  int64 // not from the provider's cache
+	Cached int64
+	Output int64
+}
 
 // Provider is a single AI backend: local or online, streaming or not.
 type Provider interface {
@@ -36,17 +56,14 @@ type Provider interface {
 	Name() string
 	// Ask performs a single-shot completion. Implementations should respect
 	// ctx cancellation/deadline rather than imposing their own timeout.
-	Ask(ctx context.Context, prompt, system string, tier Tier) (string, error)
+	Ask(ctx context.Context, r Request) (string, Usage, error)
 }
 
-// StreamingProvider is implemented by providers that can stream tokens as
-// they're generated (currently just Ollama, used by /nimo --offline).
-type StreamingProvider interface {
-	Provider
-	// AskStream calls onChunk with the full accumulated text so far every
-	// time new tokens arrive. Returns the final accumulated text.
-	AskStream(ctx context.Context, prompt, system string, tier Tier, onChunk func(string)) (string, error)
-}
+// RefusedError is a request that the provider turned down with an answer:
+// nothing was written by the model, so nothing is charged.
+type RefusedError struct{ Msg string }
+
+func (e *RefusedError) Error() string { return e.Msg }
 
 // unavailableError marks a provider that cannot serve a request right now
 // (e.g. Ollama unreachable).

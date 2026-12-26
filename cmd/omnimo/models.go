@@ -137,7 +137,7 @@ func modelsList(ctx context.Context, cfg *config.Config, client *ollama.Client) 
 	}
 
 	fmt.Println()
-	fmt.Printf("fast = %s\ndeep = %s\nRAM cap = %.0f GB (OLLAMA_MEM_LIMIT_GB)\n", orNone(fast), orNone(deep), limit)
+	fmt.Printf("fast = %s\ndeep = %s\nRAM cap = %.0f GB (OLLAMA_MAX_GB)\n", orNone(fast), orNone(deep), limit)
 	for _, n := range configuredModels(cfg) {
 		if !installed[n] {
 			fmt.Printf("\nMISSING: %s is configured but not installed -> omnimo models pull %s\n", n, n)

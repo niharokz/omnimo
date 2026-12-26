@@ -183,7 +183,7 @@ func startBotIn(t *testing.T, notify, dir string, aiCalls *atomic.Int32) *fakeTe
 	t.Setenv("OLLAMA_MODEL_FAST", "m")
 	t.Setenv("OLLAMA_MODEL_DEEP", "m")
 	yml := filepath.Join(t.TempDir(), "c.yml")
-	if err := os.WriteFile(yml, []byte("outbox: {poll_seconds: 1}\nai: {ollama: {host: \""+ai.URL+"\"}}\n"), 0o600); err != nil {
+	if err := os.WriteFile(yml, []byte("outbox: {poll_seconds: 1}\nai: {ollama: {host: \""+ai.URL+"\", memory_percent: 100}}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(yml, yml)

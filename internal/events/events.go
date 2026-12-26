@@ -455,29 +455,32 @@ func (s *Store) Edit(id, field, value string) error {
 	})
 }
 
+// FormatPreview shows an event to a person, before it is saved.
 func (s *Store) FormatPreview(e Event) string {
-	priority := e.Priority
-	if priority == "" {
-		priority = s.cfg.EventDefault("priority")
+	var b strings.Builder
+	b.WriteString("📅 " + e.Title)
+	if d, err := time.Parse("2006-01-02", e.Date); err == nil {
+		b.WriteString("\n" + d.Format("Monday, 2 January 2006"))
+	} else {
+		b.WriteString("\n" + e.Date)
 	}
-	frequency := e.Frequency
-	if frequency == "" {
-		frequency = s.cfg.EventDefault("frequency")
+	if f := normalizeFrequency(e.Frequency); f != "" && f != "none" {
+		b.WriteString("\nRepeats: " + f)
 	}
-	status := e.Status
-	if status == "" {
-		status = s.cfg.EventDefault("status")
+	if p := normalizePriority(e.Priority); p != "" && p != "medium" {
+		b.WriteString("\nPriority: " + p)
 	}
-	tags := e.Tags
-	if tags == "" {
-		tags = "null"
+	if e.Tags != "" {
+		b.WriteString("\nTags: " + e.Tags)
 	}
-	return fmt.Sprintf("id:        %s\ntitle:     %s\ndate:      %s\nstatus:    %s\nfrequency: %s\npriority:  %s\ntags:      %s",
-		e.ID, e.Title, e.Date, status, frequency, priority, tags)
+	if e.Note != "" {
+		b.WriteString("\nNote: " + e.Note)
+	}
+	return b.String()
 }
 
-// ── Pending confirmations (add/edit/delete staged via /nimo -e, confirmed
-// via /event --confirm or discarded via --cancel) ───────────────────────
+// ── Pending confirmations (add/edit/delete staged by a message, saved or
+// discarded with the buttons, /event --confirm or --cancel) ─────────────
 
 // PendingIntent is a staged event mutation awaiting confirmation.
 type PendingIntent struct {
@@ -487,6 +490,8 @@ type PendingIntent struct {
 	Value     string `json:"value,omitempty"`
 	Event     Event  `json:"event,omitempty"`
 	CreatedAt int64  `json:"created_at"`
+	Token     string `json:"token,omitempty"` // of the buttons under its preview
+	Said      string `json:"said,omitempty"`  // the plain message it was read from; empty for a command
 }
 
 // LoadPending reads pending.json; callers hold pendingMu.
@@ -514,6 +519,7 @@ func (s *Store) SavePending(pending map[string]PendingIntent) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
+// SetPending stages a change; one per user, a newer one takes its place.
 func (s *Store) SetPending(userID string, intent PendingIntent) error {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
@@ -523,11 +529,25 @@ func (s *Store) SetPending(userID string, intent PendingIntent) error {
 	return s.SavePending(pending)
 }
 
+// PopPending takes the staged change, whatever preview it had.
 func (s *Store) PopPending(userID string) (PendingIntent, bool) {
+	return s.popPending(userID, func(PendingIntent) bool { return true })
+}
+
+// PopPendingToken takes it only if token is of its own preview: the buttons
+// of an older one do nothing.
+func (s *Store) PopPendingToken(userID, token string) (PendingIntent, bool) {
+	return s.popPending(userID, func(i PendingIntent) bool { return token != "" && i.Token == token })
+}
+
+func (s *Store) popPending(userID string, mine func(PendingIntent) bool) (PendingIntent, bool) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	pending := s.LoadPending()
 	intent, ok := pending[userID]
+	if ok && !mine(intent) {
+		return PendingIntent{}, false
+	}
 	if ok {
 		delete(pending, userID)
 		_ = s.SavePending(pending)

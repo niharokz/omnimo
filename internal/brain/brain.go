@@ -1,13 +1,19 @@
-// Package brain orchestrates the AI providers: which model tier to use,
-// how patient to be, and whether to fall back from Ollama to an online
-// provider. This is the only package that imports both internal/ai and
-// concrete provider packages, so provider.go itself stays dependency-free.
+// Package brain decides which AI answers: what may go online and what stays
+// on the server, what it may cost, and when the server has room for Ollama.
+// This is the only package that imports both internal/ai and concrete
+// provider packages, so provider.go itself stays dependency-free.
+//
+//	brain.go   the way of a question: online first, then Ollama
+//	guard.go   when Ollama may start: memory, relay's work, one at a time
+//	budget.go  what the online provider may cost in a month
 package brain
 
 import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
+	"strings"
 	"time"
 
 	"gitlab.com/niharokz/omnimo/internal/ai"
@@ -26,91 +32,141 @@ var onlineFactories = map[string]func(*config.Config) ai.Provider{
 type Brain struct {
 	cfg    *config.Config
 	ollama *ollama.Client
+	guard  guard
 }
 
 func New(cfg *config.Config, ollamaClient *ollama.Client) *Brain {
-	return &Brain{cfg: cfg, ollama: ollamaClient}
+	return &Brain{cfg: cfg, ollama: ollamaClient, guard: newGuard(cfg, ollamaClient)}
 }
 
-func (b *Brain) onlineProvider() (ai.Provider, error) {
-	name := b.cfg.OnlineProvider()
+// localTokens is the longest answer of Ollama to someone who waits: on a
+// CPU each hundred tokens take about 20 seconds.
+const localTokens = 500
+
+// Question is one question of a person who waits for the answer.
+type Question struct {
+	Prompt  string
+	System  string       // may go online: nothing of the notes, facts or money in it
+	History []ai.Message // may go online
+
+	// PrivateSystem and PrivateHistory are for Ollama only. They are used
+	// when the question is private, or when there is no online AI at all.
+	PrivateSystem  string
+	PrivateHistory []ai.Message
+	Private        bool // never online
+
+	Tier ai.Tier
+	JSON bool
+
+	OnLocal func(why string) // Ollama starts now, which takes minutes. why: "" or why not online
+	OnChunk func(text string)
+}
+
+// Answer is the text and who wrote it: "ollama", "deepseek", or "none" with Err.
+type Answer struct {
+	Text    string
+	Backend string
+	Private bool // it may hold private things: keep it from the online AI
+	Err     error
+}
+
+// BusyError says in plain words why Ollama may not run now.
+type BusyError struct{ Why string }
+
+func (e *BusyError) Error() string { return e.Why }
+
+// Answer asks the online AI first and Ollama if that fails. A private
+// question, or one with a private word in it, goes to Ollama only.
+func (b *Brain) Answer(ctx context.Context, q Question) Answer {
+	private := q.Private || b.IsPrivate(q.Prompt)
+	why := ""
+	if !private && b.cfg.OnlineReady() {
+		text, name, err := b.askOnline(ctx, ai.Request{System: q.System, History: q.History, Prompt: q.Prompt,
+			Tier: q.Tier, JSON: q.JSON, MaxTokens: b.cfg.OnlineMaxTokens()})
+		if err == nil {
+			return Answer{Text: text, Backend: name}
+		}
+		log.Printf("brain: online: %v", err)
+		why = "The online AI did not answer."
+		if _, over := err.(*budgetError); over {
+			why = err.Error()
+		}
+	}
+
+	r := ai.Request{System: q.System, History: q.History, Prompt: q.Prompt, Tier: q.Tier, JSON: q.JSON, MaxTokens: localTokens}
+	if private || !b.cfg.OnlineReady() {
+		private = true
+		if q.PrivateSystem != "" {
+			r.System = q.PrivateSystem
+		}
+		r.History = q.PrivateHistory
+	}
+	lctx, cancel := context.WithTimeout(ctx, time.Duration(b.cfg.InteractiveTimeoutSeconds())*time.Second)
+	defer cancel()
+	text, err := b.local(lctx, r, false, func() {
+		if q.OnLocal != nil {
+			q.OnLocal(why)
+		}
+	}, q.OnChunk)
+	if err != nil {
+		if why != "" {
+			err = fmt.Errorf("%s %w", why, err)
+		}
+		return Answer{Backend: "none", Private: private, Err: err}
+	}
+	return Answer{Text: text, Backend: b.ollama.Name(), Private: private}
+}
+
+// Background is for work nobody waits for: Ollama only, never online. wait:
+// it waits for a free server, at most background_timeout_seconds; else it is
+// left out when the server is busy.
+func (b *Brain) Background(ctx context.Context, r ai.Request, wait bool) (string, error) {
+	return b.local(ctx, r, wait, nil, nil)
+}
+
+// AskStream is Ollama only, as long as background_timeout_seconds — the
+// engine behind /nimo --offline. It does not wait for a busy server.
+func (b *Brain) AskStream(ctx context.Context, r ai.Request, onChunk func(string)) (string, error) {
+	return b.local(ctx, r, false, nil, onChunk)
+}
+
+func (b *Brain) askOnline(ctx context.Context, r ai.Request) (text, name string, err error) {
+	name = b.cfg.OnlineProvider()
 	factory, ok := onlineFactories[name]
 	if !ok {
-		return nil, fmt.Errorf("brain: unknown online provider %q (not registered)", name)
+		return "", name, fmt.Errorf("unknown online provider %q (not registered)", name)
 	}
-	return factory(b.cfg), nil
-}
-
-// Ask resolves one AI call per the configured mode/tier rules:
-//
-//	ModeInteractive: try Ollama up to InteractiveTimeoutSeconds; on timeout
-//	  or failure, fall back online only if OnlineAutoFallback is switched on
-//	  (or always online if OnlineEnabled forces it).
-//	ModeBackground: Ollama only, up to BackgroundTimeoutSeconds, never
-//	  falls back online — used for /nimo --offline and unattended/scheduled
-//	  calls where nobody's waiting and a slow-but-local answer is fine.
-//
-// Returns the response text and which backend actually answered (for the
-// reaction-emoji lookup), or a user-presentable error string as the first
-// return in the "no backend available" case, mirroring the Python
-// ai_client.ask()'s "never raises" contract.
-func (b *Brain) Ask(ctx context.Context, prompt, system string, tier ai.Tier, mode Mode) (text, backend string) {
-	// Background first: it must stay local even when online is forced on.
-	if mode == ModeBackground {
-		bgCtx, cancel := context.WithTimeout(ctx, time.Duration(b.cfg.BackgroundTimeoutSeconds())*time.Second)
-		defer cancel()
-		result, err := b.ollama.Ask(bgCtx, prompt, system, tier)
-		if err != nil {
-			return fmt.Sprintf("[error: offline/background Ollama call failed: %v]", err), "none"
-		}
-		return result, "ollama"
-	}
-
-	if b.cfg.OnlineEnabled() {
-		return b.askOnline(ctx, prompt, system, tier)
-	}
-
-	// Interactive: short patience window on Ollama first.
-	intCtx, cancel := context.WithTimeout(ctx, time.Duration(b.cfg.InteractiveTimeoutSeconds())*time.Second)
-	result, err := b.ollama.Ask(intCtx, prompt, system, tier)
-	cancel()
-	if err == nil {
-		return result, "ollama"
-	}
-
-	if !b.cfg.OnlineAutoFallback() {
-		return fmt.Sprintf("[error: Ollama unavailable/timed out and online fallback is disabled: %v]", err), "none"
-	}
-	return b.askOnline(ctx, prompt, system, tier)
-}
-
-func (b *Brain) askOnline(ctx context.Context, prompt, system string, tier ai.Tier) (string, string) {
-	provider, err := b.onlineProvider()
+	settle, err := b.reserve(r)
 	if err != nil {
-		return fmt.Sprintf("[error: %v]", err), "none"
+		return "", name, err
 	}
-	log.Printf("brain: sending this request to the online provider %q", provider.Name())
-	result, err := provider.Ask(ctx, prompt, system, tier)
-	if err != nil {
-		return fmt.Sprintf("[error: %s failed: %v]", provider.Name(), err), "none"
-	}
-	return result, provider.Name()
-}
-
-// AskStream is Ollama-only, streaming, no fallback — the engine behind
-// /nimo --offline. onChunk receives the full accumulated text each time new
-// tokens arrive so the caller can edit a status message with live progress.
-func (b *Brain) AskStream(ctx context.Context, prompt, system string, tier ai.Tier, onChunk func(string)) (string, error) {
-	bgCtx, cancel := context.WithTimeout(ctx, time.Duration(b.cfg.BackgroundTimeoutSeconds())*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(b.cfg.OnlineTimeoutSeconds())*time.Second)
 	defer cancel()
-	return b.ollama.AskStream(bgCtx, prompt, system, tier, onChunk)
+	log.Printf("brain: sending this request to the online provider %q", name)
+	text, usage, err := factory(b.cfg).Ask(ctx, r)
+	settle(usage, err)
+	if err != nil {
+		return "", name, fmt.Errorf("%s: %w", name, err)
+	}
+	return text, name, nil
 }
 
-// Mode mirrors ai.Mode so callers outside this package don't need to import
-// internal/ai just to say ModeInteractive/ModeBackground.
-type Mode = ai.Mode
+// secretRe finds what looks like a key or a token: 20 characters or more
+// without a space, with letters and digits.
+var secretRe = regexp.MustCompile(`[A-Za-z0-9_\-+/=]{20,}`)
 
-const (
-	ModeInteractive = ai.ModeInteractive
-	ModeBackground  = ai.ModeBackground
-)
+// IsPrivate reports whether a text has one of ai.private_words in it, or
+// something that looks like a key.
+func (b *Brain) IsPrivate(text string) bool {
+	for _, s := range secretRe.FindAllString(text, -1) {
+		if strings.ContainsAny(s, "0123456789") && strings.ContainsAny(strings.ToLower(s), "abcdefghijklmnopqrstuvwxyz") {
+			return true
+		}
+	}
+	for _, w := range b.cfg.PrivateWords() {
+		if re, err := regexp.Compile(`(?i)\b` + regexp.QuoteMeta(w) + `s?\b`); err == nil && re.MatchString(text) {
+			return true
+		}
+	}
+	return false
+}
