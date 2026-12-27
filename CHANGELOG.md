@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.4 - 2026-12-27
+
+Nimo answers as before. Its container and Ollama now keep small logs and have limits, and Docker sees whether Ollama is well.
+
+- **New:** Ollama has a health check (`ollama list`, once a minute), and both containers keep at most 3 log files of 10 MB.
+- **New:** Omnimo may use at most 256 MB of memory and 128 processes. It needs about 15 MB.
+- The image is called `omnimo:local`, before `omnimo-omnimo`. Another network than `homelab`: `OMNIMO_NETWORK` in `.env`.
+- Ollama starts again with this update; its models stay.
+- `docker-compose.yml`, `.env.example` and `Dockerfile`: a header with the date of the last change, and the same order and headings as the other apps.
+- Code: one line above each long function says what it does.
+
 ## 1.4.3 - 2026-12-26
 
 A red message about a failed test or deploy goes away by itself once that app works again, so only what is still wrong stays in the chat.

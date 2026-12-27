@@ -72,6 +72,7 @@ func (c *Client) Ask(ctx context.Context, r ai.Request) (string, ai.Usage, error
 // retryWait is the pause before the second try. A variable for the tests.
 var retryWait = 2 * time.Second
 
+// doRequest makes one call to the provider. again = it never started, so it may be tried once more.
 func (c *Client) doRequest(ctx context.Context, payload map[string]any) (text string, usage ai.Usage, again bool, err error) {
 	body, err := json.Marshal(payload)
 	if err != nil {

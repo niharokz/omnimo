@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.4.3)
+# omnimo — architecture (v1.4.4)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.

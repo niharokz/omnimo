@@ -51,6 +51,7 @@ type card struct {
 	kb      *platform.Keyboard
 }
 
+// loadCard reads what relay says about one deploy: what runs, how it ended.
 func loadCard(path string) (card, error) {
 	kv, err := readLines(path)
 	if err != nil {

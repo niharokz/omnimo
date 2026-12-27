@@ -98,6 +98,7 @@ func (a *Adapter) Start(ctx context.Context, handlers platform.CommandHandlers) 
 	}
 }
 
+// dispatch gives one Telegram update to the right handler: a tap, a command or plain text.
 func (a *Adapter) dispatch(ctx context.Context, upd tgbotapi.Update, h platform.CommandHandlers) {
 	if upd.CallbackQuery != nil {
 		cq := upd.CallbackQuery

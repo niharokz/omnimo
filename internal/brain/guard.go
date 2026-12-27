@@ -170,6 +170,7 @@ func (b *Brain) local(ctx context.Context, r ai.Request, wait bool, onStart func
 	}
 }
 
+// localOnce runs one question on Ollama: one at a time, only with enough memory, and it gives way to relay.
 func (b *Brain) localOnce(ctx context.Context, r ai.Request, model string, long time.Duration, onStart func(), onChunk func(string)) (string, error) {
 	g := b.guard
 	if err := g.blocked(ctx, model); err != nil { // before the queue: a busy server is said at once

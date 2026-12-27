@@ -17,6 +17,7 @@ import (
 //   omnimo.md  the bot's fixed messages (start/help/denied/error/slowdown)
 // Edit them with any editor; they are re-read on every message.
 
+// cmdPersona shows a persona file, says where it is, or puts the default back.
 func cmdPersona(args []string) {
 	const usage = "Usage: omnimo persona <show [nimo|omnimo]|path|reset <nimo|omnimo>>"
 	if len(args) == 0 {

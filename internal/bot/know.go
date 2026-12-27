@@ -116,6 +116,7 @@ func (k known) found() string {
 
 // ── events ──────────────────────────────────────────────────────────────
 
+// eventLines picks the events a question is about, as short lines for the AI.
 func eventLines(data events.Data, words []string, asked bool, from, to time.Time, span bool, now time.Time) []string {
 	today := when.Day(now)
 	if !span { // "my events": what is overdue, and two weeks

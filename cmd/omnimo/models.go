@@ -20,6 +20,7 @@ import (
 // OLLAMA_MODEL_FAST / OLLAMA_MODEL_DEEP in .env and restart; with
 // ai.ollama.auto_pull on, the new model is pulled on startup.
 
+// cmdModels lists, pulls, removes or updates the models of Ollama.
 func cmdModels(args []string) {
 	const usage = "Usage: omnimo models <list|pull|rm|update> [name]"
 	if len(args) == 0 {
@@ -100,6 +101,7 @@ func pullModel(ctx context.Context, client *ollama.Client, name string) {
 	fmt.Println("Done: " + name)
 }
 
+// modelsList prints the installed models, their size and their role.
 func modelsList(ctx context.Context, cfg *config.Config, client *ollama.Client) {
 	models, err := client.ListModels(ctx)
 	if err != nil {

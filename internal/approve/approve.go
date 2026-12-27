@@ -228,6 +228,7 @@ type trial struct {
 	at            time.Time
 }
 
+// load reads and checks one offer of relay. Anything unexpected in it is an error.
 func (c *Courier) load(id string) (offer, error) {
 	var o offer
 	dir := filepath.Join(c.offers, id)

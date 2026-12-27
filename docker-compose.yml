@@ -1,65 +1,77 @@
-# Omnimo + its local Ollama. Everything machine- or person-specific comes
-# from .env (see .env.example); nothing here is secret or host-specific.
-# Only the variables listed under `environment:` reach the container — the
-# shared .env may hold other stacks' secrets and is deliberately NOT passed
-# wholesale via env_file.
 #
-#   docker compose up -d --build
-#   docker exec -it omnimo /app/omnimo models list
+#       ███╗   ██╗██╗██╗  ██╗ █████╗ ██████╗ ███████╗
+#       ████╗  ██║██║██║  ██║██╔══██╗██╔══██╗██╔════╝
+#       ██╔██╗ ██║██║███████║███████║██████╔╝███████╗
+#       ██║╚██╗██║██║██╔══██║██╔══██║██╔══██╗╚════██║
+#       ██║ ╚████║██║██║  ██║██║  ██║██║  ██║███████║
+#       ╚═╝  ╚═══╝╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
+#       DRAFTED BY [https://nih.ar] ON 06-10-2026
+#       SOURCE [docker-compose.yml] LAST MODIFIED ON 27-12-2026
+#
 
+# Omnimo, the Telegram bot, and its local Ollama. After the start: docker exec -it omnimo /app/omnimo models list
+# Every value of yours comes from .env (see .env.example).
 services:
+  # the local AI
   ollama:
     image: ollama/ollama:${OLLAMA_IMAGE_TAG:-latest}
     container_name: ollama
     restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: 2m
+    volumes:
+      - ollama_data:/root/.ollama
+    networks: [homelab]
     mem_limit: ${OLLAMA_MAX_GB:-6}g
     memswap_limit: ${OLLAMA_MAX_GB:-6}g
     cpus: ${OLLAMA_CPUS:-3.0}
     cpu_shares: 512
-    environment:
-      - TZ=${TZ:-UTC}
-      - OLLAMA_MAX_LOADED_MODELS=1
-      - OLLAMA_NUM_PARALLEL=1
-      - OLLAMA_KEEP_ALIVE=2m
-    volumes:
-      - ollama_data:/root/.ollama
-    networks:
-      - homelab
-    security_opt:
-      - no-new-privileges:true
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 60s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
+  # the bot
   omnimo:
     build: .
+    image: omnimo:local
     container_name: omnimo
     restart: unless-stopped
-    depends_on:
-      - ollama
-    # Runs as you, not root: files in the data folder stay yours on the host.
-    user: "${PUID:-1000}:${PGID:-1000}"
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
+    init: true
+    depends_on: [ollama]
+    user: "${PUID:-1000}:${PGID:-1000}"      # files are written as you, not as root
+
+    # only these reach the container, so .env can be shared by all apps
     environment:
-      - TZ=${TZ:-UTC}
+      TZ: ${TZ:-UTC}
       # secrets
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN in .env}
-      - NIMO_ONLINE_API_KEY=${NIMO_ONLINE_API_KEY:-}
-      - TROVE_TOKEN_OMNIMO=${TROVE_TOKEN_OMNIMO:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN in .env}
+      NIMO_ONLINE_API_KEY: ${NIMO_ONLINE_API_KEY:-}
+      TROVE_TOKEN_OMNIMO: ${TROVE_TOKEN_OMNIMO:-}
       # who
-      - ALLOWED_USERS=${ALLOWED_USERS:-}
-      - NOTIFY_CHAT_ID=${NOTIFY_CHAT_ID:-}
-      - OMNIMO_USER_NAME=${OMNIMO_USER_NAME:-friend}
-      - OMNIMO_USER_NICKNAMES=${OMNIMO_USER_NICKNAMES:-}
+      ALLOWED_USERS: ${ALLOWED_USERS:-}
+      NOTIFY_CHAT_ID: ${NOTIFY_CHAT_ID:-}
+      OMNIMO_USER_NAME: ${OMNIMO_USER_NAME:-friend}
+      OMNIMO_USER_NICKNAMES: ${OMNIMO_USER_NICKNAMES:-}
       # models (empty = use nimo.yml)
-      - OLLAMA_MODEL_FAST=${OLLAMA_MODEL_FAST:-}
-      - OLLAMA_MODEL_DEEP=${OLLAMA_MODEL_DEEP:-}
-      - OLLAMA_MAX_GB=${OLLAMA_MAX_GB:-6}
+      OLLAMA_MODEL_FAST: ${OLLAMA_MODEL_FAST:-}
+      OLLAMA_MODEL_DEEP: ${OLLAMA_MODEL_DEEP:-}
+      OLLAMA_MAX_GB: ${OLLAMA_MAX_GB:-6}
       # fixed container layout (not user settings)
-      - OMNIMO_DATA_DIR=/data
-      - NIMO_CONFIG=/app/config/nimo.yml
-      - OMNIMO_CONFIG=/app/config/omnimo.yml
+      OMNIMO_DATA_DIR: /data
+      NIMO_CONFIG: /app/config/nimo.yml
+      OMNIMO_CONFIG: /app/config/omnimo.yml
+
+    # folders
     volumes:
       # Host data dir (events, notes, outbox, memory, persona/). Shared with
       # Kronos and Trove, so it stays where they expect it: ${NOTE_PATH}/data.
@@ -70,12 +82,29 @@ services:
       # Docker socket. Without relay both folders are simply empty.
       - ${RELAY_APPROVE_DIR:-${DATA_PATH:-.}/relay-approve}/offers:/approve/offers:ro
       - ${RELAY_APPROVE_DIR:-${DATA_PATH:-.}/relay-approve}/answers:/approve/answers:rw
-    networks:
-      - homelab
+
+    # no open port. No health check: `omnimo health` also fails when Trove or Ollama is down
+    networks: [homelab]
+
+    # limits
+    mem_limit: 256m
+    pids_limit: 128
+
+    # locked down: fixed files, no rights of root
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+    # log: 3 files of 10 MB
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
 volumes:
   ollama_data:
 
+# one network for all apps, made once with: docker network create homelab
 networks:
   homelab:
+    name: ${OMNIMO_NETWORK:-homelab}
     external: true

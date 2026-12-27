@@ -85,6 +85,7 @@ OMNIMO_CONFIG (default /app/omnimo.yml). See .env.example and ARCHITECTURE.md.`)
 
 // ── serve ──────────────────────────────────────────────────────────────
 
+// cmdServe sets everything up and runs the bot until a stop signal.
 func cmdServe(args []string) {
 	cfg, err := config.Load(config.ResolveConfigPaths())
 	if err != nil {
@@ -167,6 +168,7 @@ func notifyFirstAllowedUser(cfg *config.Config, adapter platform.Adapter, text s
 
 // ── ask ────────────────────────────────────────────────────────────────
 
+// cmdAsk answers one question in the terminal; --offline uses only Ollama.
 func cmdAsk(args []string) {
 	fs := flag.NewFlagSet("ask", flag.ExitOnError)
 	offline := fs.Bool("offline", false, "Ollama-only, patient, streams progress to stdout")
@@ -261,6 +263,7 @@ func stripThinkingCLI(s string) string {
 //
 //	alias tel='docker exec -i omnimo /app/omnimo notify'
 
+// cmdNotify puts one message into the outbox.
 func cmdNotify(args []string) {
 	fs := flag.NewFlagSet("notify", flag.ExitOnError)
 	kind := fs.String("kind", "notice", "notice | alert")

@@ -368,6 +368,7 @@ func (s *Store) CloseExact(id string) (closedID string, err error) {
 	return s.closeMatch(id, false)
 }
 
+// closeMatch closes the open event with this id or title and returns its id.
 func (s *Store) closeMatch(idOrTitle string, fuzzy bool) (closedID string, err error) {
 	if strings.TrimSpace(idOrTitle) == "" {
 		return "", nil
@@ -413,6 +414,7 @@ func (s *Store) closeMatch(idOrTitle string, fuzzy bool) (closedID string, err e
 // In this schema "delete" means "move to closed" (there is no hard
 // delete), so deletes go through Close / CloseExact.
 
+// Edit changes one field of an event.
 func (s *Store) Edit(id, field, value string) error {
 	if field == "status" && !validStatus[value] {
 		return fmt.Errorf("events: invalid status %q", value)

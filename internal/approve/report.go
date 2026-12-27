@@ -385,6 +385,7 @@ func (c *Courier) progressPass(now time.Time) {
 	c.tidyProgress(there)
 }
 
+// showProgress sends the progress message, or edits the one that is there.
 func (c *Courier) showProgress(to, id string, p progress, now time.Time, silent string) (sent bool, err error) {
 	l := c.live[id]
 	if l == nil {

@@ -211,6 +211,7 @@ func (p *Processor) processFileSafe(ctx context.Context, chatID, dir, failedDir,
 	p.processFile(ctx, chatID, dir, failedDir, name)
 }
 
+// processFile sends one file of the outbox, once, and then removes it.
 func (p *Processor) processFile(ctx context.Context, chatID, dir, failedDir, name string) {
 	path := filepath.Join(dir, name)
 

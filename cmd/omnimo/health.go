@@ -26,6 +26,7 @@ import (
 // Omnimo's token), the outbox and the events file; prints a short PASS/FAIL
 // report and exits non-zero if anything fails.
 
+// cmdHealth prints PASS or FAIL for each part Omnimo needs. Exit 1 when one fails.
 func cmdHealth(args []string) {
 	cfg, err := config.Load(config.ResolveConfigPaths())
 	if err != nil {

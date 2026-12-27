@@ -28,6 +28,7 @@ const (
 	downloadHistory = 15 // jobs shown by --history
 )
 
+// handleDownload gives the links of a message to Trove; --history lists the last ones.
 func (b *Bot) handleDownload(ctx context.Context, u platform.Update) {
 	if !b.isAllowed(u) {
 		b.deny(u)

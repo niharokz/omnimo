@@ -16,6 +16,7 @@ import (
 
 // ── /nimo, /nimo -e, /nimo --offline ───────────────────────────────────
 
+// handleNimo answers a question to the assistant, with the persona and what it remembers.
 func (b *Bot) handleNimo(ctx context.Context, u platform.Update) {
 	if !b.isAllowed(u) {
 		b.deny(u)

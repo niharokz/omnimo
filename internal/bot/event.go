@@ -285,6 +285,7 @@ func (b *Bot) parseEditIntent(ctx context.Context, u platform.Update, query stri
 
 // ── /event, /e ────────────────────────────────────────────────────────────
 
+// handleEvent answers /event: list, add, change, close or delete.
 func (b *Bot) handleEvent(ctx context.Context, u platform.Update) {
 	if !b.isAllowed(u) {
 		b.deny(u)
