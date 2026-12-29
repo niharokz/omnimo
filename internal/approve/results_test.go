@@ -56,7 +56,7 @@ func TestReplaces(t *testing.T) {
 	}
 }
 
-// changes.txt belongs to its offer: at the end it goes too.
+// changes.txt comes only with Details, and goes with its offer at the end.
 func TestTheFileGoesWithTheJob(t *testing.T) {
 	for _, end := range []string{"good\nsay=✅ trove 2 is live", "edit\nsay=⏳ trove 2: cancelled", "gone"} {
 		w := newWorld(t)
@@ -64,10 +64,10 @@ func TestTheFileGoesWithTheJob(t *testing.T) {
 		a := put(t, w.dir, 1, "offer", "🚀 trove 1 → 2", map[string]string{"changes.txt": "+ x", "details.txt": strings.Repeat("long ", 1000),
 			"offer": fmt.Sprintf("v=1\nkind=offer\ncode=%s\nexpires=%d\ncard=%s\n", strings.Repeat("a", 32), w.clock.Add(time.Hour).Unix(), cardID)})
 		w.tick(1)
-		w.want("the offer", "📄 changes.txt || 🚀 trove 1 → 2 [Deploy] [Details] [Cancel]")
+		w.want("the offer", "🚀 trove 1 → 2 [Deploy] [Details] [Cancel]")
 		w.tap(a, "i")
-		if !strings.Contains(w.see(), "📄 details.txt") {
-			t.Error("no details")
+		if s := w.see(); !strings.Contains(s, "📄 details.txt") || !strings.Contains(s, "📄 changes.txt") {
+			t.Errorf("Details shows not all: %q", s)
 		}
 		w.restart()
 		w.tick(1)

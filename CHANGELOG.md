@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.6 - 2026-12-29
+
+The file changes.txt no longer comes with an offer by itself. The button Details shows it when you want it.
+
+- **Changed:** when a version changes something that decides what runs on your server, the message still says so. Details sends the
+  summary and then the exact lines as a file, and both go together with the offer.
+
 ## 1.4.5 - 2026-12-29
 
 Messages about builds are easier to read and move while something runs, and a question for you always comes with a sound.

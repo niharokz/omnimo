@@ -88,7 +88,7 @@ func put(t *testing.T, dir string, n int, kind, text string, files map[string]st
 func TestTelegramNotReachable(t *testing.T) {
 	chat, start, dir := setup(t)
 	put(t, dir, 1, "notice", "one", nil)
-	put(t, dir, 2, "offer", "two", map[string]string{"changes.txt": "x"})
+	put(t, dir, 2, "notice", "two", map[string]string{"file": "x", "offer": fmt.Sprintf("v=1\nkind=notice\ncode=\nexpires=%d\nfile=log.txt\n", time.Now().Add(time.Hour).Unix())})
 	put(t, dir, 3, "notice", "three", nil)
 	c := start()
 	chat.down["text"] = true
@@ -99,7 +99,7 @@ func TestTelegramNotReachable(t *testing.T) {
 		t.Fatalf("it did not wait before the next try: %v", chat.log)
 	}
 	c.waitUntil = time.Time{}
-	chat.down["file"] = true // the file does not go: no buttons either
+	chat.down["file"] = true // the file does not go: no text either
 	c.pass()
 	if got := strings.Join(chat.log, ","); got != "text ⚠️ one" {
 		t.Fatalf("sent %q", got)
@@ -113,7 +113,7 @@ func TestTelegramNotReachable(t *testing.T) {
 	c.pass()
 	c.pass()
 	start().pass() // a restart
-	if got := strings.Join(chat.log, ","); got != "text ⚠️ one,file changes.txt,text 🚀 two,text ⚠️ three" {
+	if got := strings.Join(chat.log, ","); got != "text ⚠️ one,file log.txt,text ✅ two,text ⚠️ three" {
 		t.Errorf("each once, in order; sent %q", got)
 	}
 }

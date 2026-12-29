@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.4.5)
+# omnimo — architecture (v1.4.6)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.
@@ -496,7 +496,7 @@ keep both exact.
 | `offers/<id>/say` | relay | optional, since 1.4.0: shorter words for the same, shown instead of `text`; over 4000 characters `text` is taken |
 | `offers/<id>.card` | relay | one job, see Cards |
 | `offers/<id>.did` | relay | the command `<id>` is over: `v=1`, `ok=1\|0` |
-| `offers/<id>/changes.txt` | relay | optional: sent as a file **before** the text, so buttons never appear without it |
+| `offers/<id>/changes.txt` | relay | optional: the exact lines. Never sent by itself (since 1.4.6), only by Details. Without a readable one no buttons |
 | `offers/<id>/details.txt` | relay | optional: what the button Details sends |
 | `offers/<id>/file` | relay | with `file=`: the document, sent before the text |
 | `offers/<id>.progress` | relay | one deploy: lines `v=1`, `app`, `version`, `doing=deploy\|undo`, `steps` (names with `\|` between), `step` (the current one, from 1), `started`, `wait` (`until-HH:MM`, `test`, `build`, `deploy`, `start`), `result` (`live`, `back`, `stopped`, `cut`), `ended` |
@@ -541,7 +541,7 @@ a sound, then the card is deleted), `edit` (the card changes) or `gone` (it is d
   when Telegram refuses to delete it, it becomes "✅ Fixed: <app>"
 - `slot` is what a result is about. A newer result with the same slot deletes the older one; one about `live` also those about
   the test and the offer of that app (`results.go`). An older relay writes no slot: then results stay, as before
-- `changes.txt` and Details are messages of the card: they are deleted with it
+- What Details sends are messages of the card: they are deleted with it
 - The picture and the next cell of the bar change with each edit, so a job that runs is seen to run. With several jobs only the
   newest moves, and for 10 minutes after a 429 none
 - An edit makes no sound. So an offer and the question after an update come as a new message, and the card goes. The second
@@ -563,7 +563,7 @@ code: they change nothing, relay asks first.
 that user, the offer is there and not expired, its code is the one in the button,
 and it was not answered yet. relay checks the code, the time and the commit again.
 Details (`:i:`) passes the same checks and then only sends `details.txt`, over 4000 bytes as
-a file; it writes nothing, so it can be tapped again and the offer stays open. While `.status`
+a file, and `changes.txt` as a file; it writes nothing, so it can be tapped again and the offer stays open. While `.status`
 says that a deploy runs, Deploy and Cancel are answered with "Waiting: another deploy is running";
 relay reads the answer file afterwards.
 

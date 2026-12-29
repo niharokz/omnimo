@@ -220,7 +220,7 @@ func TestOfferIsShownAndAnswered(t *testing.T) {
 	putOffer(t, dir, id, "offer", time.Now().Add(time.Hour), text, "+evil")
 	waitFor(t, "the message", func() bool { _, err := os.Stat(filepath.Join(dir, "answers", id+".sent")); return err == nil })
 
-	// Exactly relay's text, only cut into Telegram's sizes; the file before the buttons.
+	// Exactly relay's text, only cut into Telegram's sizes, and no file by itself.
 	var got strings.Builder
 	msgs := tg.all("sendMessage")
 	for i, m := range msgs {
@@ -232,9 +232,8 @@ func TestOfferIsShownAndAnswered(t *testing.T) {
 	if got.String() != "🚀 "+text {
 		t.Error("the text is not exactly relay's text, after the one sign")
 	}
-	docs := tg.all("sendDocument")
-	if len(docs) != 1 || docs[0].file != "changes.txt: +evil" || docs[0].message > msgs[0].message {
-		t.Errorf("changes.txt = %+v", docs)
+	if docs := tg.all("sendDocument"); len(docs) != 0 {
+		t.Errorf("a file came without a tap on Details: %+v", docs)
 	}
 	last := msgs[len(msgs)-1]
 	for _, w := range []string{`"text":"Deploy"`, `"text":"Cancel"`, button(id, "d", code), button(id, "c", code)} {

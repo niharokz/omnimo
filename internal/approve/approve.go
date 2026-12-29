@@ -174,9 +174,9 @@ type offer struct {
 	re      string // the command that it answers
 	slot    string // what it is the last word about: results.go
 	old     bool   // only for an Omnimo that has no cards: its news is in a card
-	changes []byte // changes.txt, or nil
+	changes bool   // there is a changes.txt: Details sends it too
 	silent  bool   // no sound
-	details bool   // there is a details.txt for the button Details
+	details bool   // there is something for the button Details
 
 	yes, no  string // the words on the two buttons
 	file     []byte // a document that belongs to a notice, or nil
@@ -295,14 +295,15 @@ func (c *Courier) load(id string) (offer, error) {
 	if m := newState.FindStringSubmatch(o.text); m != nil && !o.hasButtons() {
 		o.slot = "live:" + m[1]
 	}
-	st, err := os.Lstat(filepath.Join(dir, "details.txt"))
-	o.details = err == nil && st.Mode().IsRegular() && codeRe.MatchString(o.code)
-	o.changes, err = readSmall(filepath.Join(dir, "changes.txt"), maxChanges)
+	_, err = readSmall(filepath.Join(dir, "changes.txt"), maxChanges)
 	if err != nil && !os.IsNotExist(err) {
-		return o, err // never show buttons without the file that belongs to them
+		return o, err // never show buttons when the changes cannot be read
 	}
+	o.changes = err == nil
+	st, err := os.Lstat(filepath.Join(dir, "details.txt"))
+	o.details = (o.changes || err == nil && st.Mode().IsRegular()) && codeRe.MatchString(o.code)
 	if name := kv["file"]; name != "" {
-		if o.hasButtons() || o.changes != nil || !fileRe.MatchString(name) {
+		if o.hasButtons() || o.changes || !fileRe.MatchString(name) {
 			return o, errors.New("a file where none may be")
 		}
 		o.fileName = name
@@ -391,7 +392,7 @@ func (c *Courier) pass() {
 
 func (c *Courier) sentFile(id string) string { return filepath.Join(c.answers, id+".sent") }
 
-// show sends one offer. The file comes first: buttons never appear without it.
+// show sends one offer. A file that relay sends comes before its text.
 func (c *Courier) show(to, id string, o offer) error {
 	// If nothing can be written there, a tap could not be passed on either.
 	note, err := os.CreateTemp(c.answers, ".sent-*")
@@ -405,12 +406,8 @@ func (c *Courier) show(to, id string, o offer) error {
 		c.shown[id] = true
 		return os.Rename(note.Name(), c.sentFile(id))
 	}
-	name, data := "changes.txt", o.changes
-	if o.file != nil {
-		name, data = o.fileName, o.file
-	}
-	if _, sent := c.fileSent[id]; data != nil && !sent {
-		msg, err := c.chat.SendDocument(to, name, data)
+	if _, sent := c.fileSent[id]; o.file != nil && !sent {
+		msg, err := c.chat.SendDocument(to, o.fileName, o.file)
 		if err != nil {
 			return err
 		}
@@ -423,9 +420,6 @@ func (c *Courier) show(to, id string, o offer) error {
 		return err
 	}
 	c.shown[id] = true
-	if o.changes != nil {
-		c.goesWith(cid, c.fileSent[id])
-	}
 	delete(c.fileSent, id)
 	log.Printf("approve: sent %s (%s)", id, o.kind)
 	if o.isTrial() {
@@ -647,28 +641,31 @@ func (c *Courier) tapped(cb platform.Callback, id string, o offer, answer string
 	}
 }
 
-// sendDetails shows details.txt as relay wrote it. Nothing is written: the
-// offer stays as it is, and relay does not hear of it.
+// sendDetails shows details.txt as relay wrote it, then changes.txt, the exact
+// lines, when there is one. Nothing is written: the offer stays as it is, and
+// relay does not hear of it.
 func (c *Courier) sendDetails(to, id string, o offer) string {
-	text, err := readSmall(filepath.Join(c.offers, id, "details.txt"), maxChanges)
-	switch {
-	case err != nil:
-	case strings.TrimSpace(string(text)) == "":
-		return "There are no details."
-	case len(text) <= oneMessage:
-		var msg platform.Message
-		if msg, err = c.chat.SendText(to, string(text), nil, true); err == nil {
-			c.goesWith(o.card, msg.MessageID)
+	sent := false
+	for _, name := range []string{"details.txt", "changes.txt"} {
+		text, err := readSmall(filepath.Join(c.offers, id, name), maxChanges)
+		if os.IsNotExist(err) || err == nil && strings.TrimSpace(string(text)) == "" {
+			continue
 		}
-	default:
 		var msg platform.Message
-		if msg, err = c.chat.SendDocument(to, "details.txt", text); err == nil {
-			c.goesWith(o.card, msg.MessageID)
+		if err == nil && name == "details.txt" && len(text) <= oneMessage {
+			msg, err = c.chat.SendText(to, string(text), nil, true)
+		} else if err == nil {
+			msg, err = c.chat.SendDocument(to, name, text)
 		}
+		if err != nil {
+			log.Printf("approve: %s of %s was not sent: %v", name, id, err)
+			return "The details could not be sent. Try again."
+		}
+		c.goesWith(o.card, msg.MessageID)
+		sent = true
 	}
-	if err != nil {
-		log.Printf("approve: the details of %s were not sent: %v", id, err)
-		return "The details could not be sent. Try again."
+	if !sent {
+		return "There are no details."
 	}
 	return ""
 }
