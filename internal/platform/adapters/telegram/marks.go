@@ -57,6 +57,22 @@ func marks(text string, links bool) []tgbotapi.MessageEntity {
 	return out
 }
 
+var headRe = regexp.MustCompile(`^[^\sA-Za-z0-9]+ ([a-z0-9][a-z0-9-]* v?[0-9][0-9.]*(?: → [0-9][0-9.]*)?|Claude)(?:[:\s]|$)`)
+
+// head makes the name and the version at the start of a message bold, so that
+// the eye finds it in a chat with many of them.
+func head(text string, code []tgbotapi.MessageEntity) []tgbotapi.MessageEntity {
+	m := headRe.FindStringSubmatchIndex(text)
+	if m == nil {
+		return code
+	}
+	bold := tgbotapi.MessageEntity{Type: "bold", Offset: units(text[:m[2]]), Length: units(text[m[2]:m[3]])}
+	if len(code) > 0 && code[0].Offset < bold.Offset+bold.Length {
+		return code
+	}
+	return append([]tgbotapi.MessageEntity{bold}, code...)
+}
+
 func units(s string) int { return len(utf16.Encode([]rune(s))) }
 
 // codeSpans: from and to of each part of a line that is code. Two of them

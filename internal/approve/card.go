@@ -25,8 +25,10 @@ import (
 // no reaction, relay does not notice, and the result still comes.
 
 const (
-	cardGap     = 5 * time.Second // between two edits of one card
-	maxSay      = 4000            // UTF-16 units: longer is no card, it is sent like before
+	cardGap     = 5 * time.Second  // between two edits of one card, and two pictures
+	stillAfter  = 10 * time.Minute // no moving pictures after Telegram said "too many requests"
+	lastCall    = 5 * time.Minute  // before the end of a trial the question comes once more
+	maxSay      = 4000             // UTF-16 units: longer is no card, it is sent like before
 	buttonWords = "link|back|logs|offer"
 )
 
@@ -34,7 +36,11 @@ var (
 	whatRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z ,-]{0,60}$`)
 	buttonRe = regexp.MustCompile(`^(` + buttonWords + `) ([a-z0-9][a-z0-9-]{0,39})$`)
 	labels   = map[string]string{"link": "Download", "back": "Go back", "logs": "Logs", "offer": "Try again"}
-	doEmoji  = map[string]string{"test": eTest, "build": eBuild, "wait": eWait, "back": eBack}
+
+	// The pictures of a card that works, one after the other: Telegram has no
+	// moving emoji for a bot whose owner has no Premium, but an edit makes no sound.
+	frames = map[string][]string{"test": {eTest, "🔬"}, "wait": {eWait, "⌛"}, "back": {eBack}}
+	work   = []string{eBuild, "⚒️", "🛠️", "⚙️"}
 )
 
 type card struct {
@@ -48,6 +54,7 @@ type card struct {
 	say, re string
 	ended   time.Time
 	about   []string // what went wrong: trouble.go
+	slot    string   // what it is the last word about: results.go
 	kb      *platform.Keyboard
 }
 
@@ -65,6 +72,9 @@ func loadCard(path string) (card, error) {
 		}
 		k.kb = commandButtons(kv["button"])
 		k.about = topics(kv["about"])
+		if t := topics(kv["slot"]); t != nil {
+			k.slot = t[0]
+		}
 		return k, nil
 	}
 	if k.do == "claude" {
@@ -101,7 +111,11 @@ func commandButtons(list []string) *platform.Keyboard {
 	var row []platform.Button
 	for _, b := range list {
 		if m := buttonRe.FindStringSubmatch(b); m != nil && len(row) < 4 {
-			row = append(row, platform.Button{Label: labels[m[1]], CallbackData: commandPrefix + m[1] + ":" + m[2]})
+			b := platform.Button{Label: labels[m[1]], CallbackData: commandPrefix + m[1] + ":" + m[2]}
+			if m[1] == "offer" || m[1] == "link" {
+				b.Style = platform.Blue
+			}
+			row = append(row, b)
 		}
 	}
 	if row == nil {
@@ -110,16 +124,20 @@ func commandButtons(list []string) *platform.Keyboard {
 	return &platform.Keyboard{Rows: [][]platform.Button{row}}
 }
 
-// text is the live card; silent says since when relay does not answer.
-func (k card) text(now time.Time, silent string) string {
+// moves: something is being done, so its picture changes.
+func (k card) moves() bool { return k.do != "claude" && k.do != "offer" && !k.started.IsZero() }
+
+// text is the live card; silent says since when relay does not answer. frame
+// is the number of the picture, 0 for a card that stands still.
+func (k card) text(now time.Time, silent string, frame int) string {
 	if k.do == "claude" {
 		return eClaude + " Claude: " + k.claude
 	}
-	e := doEmoji[k.do]
-	if e == "" {
-		e = eBuild
+	pictures := frames[k.do]
+	if pictures == nil {
+		pictures = work
 	}
-	out := []string{strings.TrimSpace(e + " " + k.app + " " + k.version)}
+	out := []string{strings.TrimSpace(pictures[frame%len(pictures)] + " " + k.app + " " + k.version)}
 	ran := now.Sub(k.started)
 	line := k.what
 	if k.steps > 0 && k.step > 0 && !k.started.IsZero() {
@@ -127,7 +145,7 @@ func (k card) text(now time.Time, silent string) string {
 		if k.usual > 0 {
 			part = ran.Seconds() / k.usual.Seconds()
 		}
-		line = fmt.Sprintf("%s %s · %d of %d", bar(part), k.what, k.step, k.steps)
+		line = fmt.Sprintf("%s %s · %d of %d", bar(part, frame), k.what, k.step, k.steps)
 	}
 	if line != "" {
 		out = append(out, line)
@@ -160,6 +178,8 @@ type held struct {
 	gone    bool     // you deleted it: a live card does not come back, an offer does
 	text    string   // as last shown; empty after a restart
 	at      time.Time
+	frame   int  // which picture it shows
+	newest  bool // of all jobs that run: only this one moves
 	bad     bool // its file was no card, logged once
 }
 
@@ -227,6 +247,7 @@ func (c *Courier) hush(err error, now time.Time) {
 	if d == 0 {
 		d = retryAfter
 	}
+	c.stillUntil = now.Add(stillAfter)
 	c.waitUntil = now.Add(d)
 }
 
@@ -272,6 +293,7 @@ func (c *Courier) cardPass(now time.Time) {
 		if err != nil {
 			return
 		}
+		newest := c.newestCard(entries)
 		for _, e := range entries {
 			id, ok := strings.CutSuffix(e.Name(), ".card")
 			if !ok || !idRe.MatchString(id) {
@@ -279,6 +301,7 @@ func (c *Courier) cardPass(now time.Time) {
 			}
 			there[id] = true
 			h := c.hold(id)
+			h.newest = id == newest
 			k, err := loadCard(filepath.Join(c.offers, e.Name()))
 			if err != nil {
 				if !h.bad && !os.IsNotExist(err) {
@@ -299,6 +322,21 @@ func (c *Courier) cardPass(now time.Time) {
 	c.dropCards(to, there)
 }
 
+// newestCard: the last job that runs. With several, only one moves, so that
+// the edits stay far below Telegram's limit.
+func (c *Courier) newestCard(entries []os.DirEntry) string {
+	for i := len(entries) - 1; i >= 0; i-- {
+		id, ok := strings.CutSuffix(entries[i].Name(), ".card")
+		if !ok || !idRe.MatchString(id) || c.hold(id).gone {
+			continue
+		}
+		if k, err := loadCard(filepath.Join(c.offers, entries[i].Name())); err == nil && k.end == "" && k.moves() {
+			return id
+		}
+	}
+	return ""
+}
+
 func (c *Courier) showCard(to, id string, k card, h *held, now time.Time, silent string) error {
 	switch {
 	case h.as == "end":
@@ -315,7 +353,13 @@ func (c *Courier) showCard(to, id string, k card, h *held, now time.Time, silent
 	case now.Sub(h.at) < cardGap:
 		return nil
 	}
-	text := k.text(now, silent)
+	switch {
+	case h.message == "" || h.as != "": // a new job begins with the first picture
+		h.frame = 0
+	case h.newest && silent == "" && now.After(c.stillUntil):
+		h.frame++
+	}
+	text := k.text(now, silent, h.frame)
 	if text == h.text && h.as == "" {
 		return nil
 	}
@@ -351,6 +395,7 @@ func (c *Courier) endCard(to, id string, k card, h *held) error {
 		}
 		if err := c.chat.EditText(to, h.message, look(k.say, eBack), k.kb); err == nil {
 			c.reply(k.re, h.message)
+			c.result(to, h.message, k.slot)
 			old = ""
 		} else if !isGone(err) {
 			return err
@@ -368,6 +413,7 @@ func (c *Courier) endCard(to, id string, k card, h *held) error {
 		if k.end == "bad" || k.end == "back" {
 			c.failed(msg.MessageID, k.about)
 		}
+		c.result(to, msg.MessageID, k.slot)
 	}
 	c.over(to, id, h, old, k.say)
 	return nil
@@ -483,6 +529,12 @@ func (c *Courier) trialPass(to string, now time.Time) {
 			continue
 		}
 		text := o.words(now)
+		if !t.again && o.expires.Sub(now) <= lastCall {
+			if !c.askAgain(to, id, o, t, text, now) {
+				return
+			}
+			continue
+		}
 		if text == t.text || now.Sub(t.at) < cardGap {
 			continue
 		}
@@ -504,4 +556,27 @@ func (c *Courier) trialPass(to string, now time.Time) {
 		}
 		t.text, t.at = text, now
 	}
+}
+
+// askAgain: a few minutes are left and there is no tap yet. The question comes
+// once more, with a sound, and the first one goes. false: not now.
+func (c *Courier) askAgain(to, id string, o offer, t *trial, text string, now time.Time) bool {
+	msg, err := c.chat.SendText(to, text, o.keyboard(id), false)
+	if err != nil {
+		c.hush(err, now)
+		return false
+	}
+	old := t.message
+	t.message, t.text, t.at, t.again = msg.MessageID, text, now, true
+	if err := writeAnswer(c.sentFile(id), msg.MessageID); err != nil {
+		log.Printf("approve: %s was asked again, but that could not be noted: %v", id, err)
+	}
+	if cid, h := c.byOffer(id); h != nil {
+		h.message, h.text, h.at = msg.MessageID, text, now
+		h.extra = append(h.extra, c.drop(to, []string{old}, text)...)
+		c.keep(cid, h)
+	} else {
+		c.drop(to, []string{old}, text)
+	}
+	return true
 }

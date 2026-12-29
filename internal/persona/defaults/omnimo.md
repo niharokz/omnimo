@@ -10,7 +10,7 @@
 -->
 
 ## start
-Hey {{user}}, I'm Nimo. Ask me anything with /nimo, capture a thought with /note, or send /help for everything I can do.
+Hey {{user}}, I'm Nimo. Just write: a question, or "Dentist Friday 5pm". /note keeps a thought, /help shows everything I can do.
 
 ## help
 Nimo — your personal AI companion
@@ -19,7 +19,7 @@ Just write:
 Dentist Friday 5pm        a new event, saved after a tap on Save
 What is due this week?    Nimo looks in your events
 What did I note about the bike?   Nimo looks in your notes, here on the server
-And next week?            he still knows what you talked about
+And next week?            Nimo still knows what you talked about
 
 /nimo <question>          the same as just writing
 /nimo -e <request>        change or delete an event in your own words

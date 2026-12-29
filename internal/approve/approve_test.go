@@ -38,11 +38,13 @@ func (f *fakeChat) SendText(_, text string, _ *platform.Keyboard, silent bool) (
 func (f *fakeChat) EditText(_, id, text string, _ *platform.Keyboard) error {
 	return f.do("edit", id+" "+text)
 }
-func (f *fakeChat) DeleteMessage(_, id string) error            { return f.do("delete", id) }
-func (f *fakeChat) SetReaction(_, id, emoji string) error       { return f.do("react", id+" "+emoji) }
-func (f *fakeChat) SendDocument(_, name string, _ []byte) error { return f.do("file", name) }
-func (f *fakeChat) RemoveKeyboard(_, id string) error           { return f.do("bare", id) }
-func (f *fakeChat) AnswerCallback(string, string) error         { return nil }
+func (f *fakeChat) DeleteMessage(_, id string) error      { return f.do("delete", id) }
+func (f *fakeChat) SetReaction(_, id, emoji string) error { return f.do("react", id+" "+emoji) }
+func (f *fakeChat) SendDocument(_, name string, _ []byte) (platform.Message, error) {
+	return platform.Message{MessageID: "6"}, f.do("file", name)
+}
+func (f *fakeChat) RemoveKeyboard(_, id string) error   { return f.do("bare", id) }
+func (f *fakeChat) AnswerCallback(string, string) error { return nil }
 
 func setup(t *testing.T) (*fakeChat, func() *Courier, string) {
 	t.Helper()

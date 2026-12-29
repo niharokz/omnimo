@@ -1,4 +1,4 @@
-# omnimo — architecture (v1.4.4)
+# omnimo — architecture (v1.4.5)
 
 > Read this file first. It is the complete map of the repo: every file, every
 > setting, every data file. If you change behaviour, update it here.
@@ -491,7 +491,7 @@ keep both exact.
 
 | Path | Written by | Content |
 |---|---|---|
-| `offers/<id>/offer` | relay | lines `v=1`, `kind=notice\|offer\|confirm`, `code=` (32 hex digits; a notice has one only for Details), `expires=` (unix time), optional `silent=1` (no sound), `card=` (the card it belongs to), `re=` (the command it answers), `old=1` (only for an Omnimo before 1.4.0: a card says it, so it is noted as sent and not shown), `yes=` and `no=` (words for the two buttons: a letter, then letters, spaces, commas, 31 at most; anything else: the usual words), `file=` (the name of a document, only in a notice). Unknown lines are skipped |
+| `offers/<id>/offer` | relay | lines `v=1`, `kind=notice\|offer\|confirm`, `code=` (32 hex digits; a notice has one only for Details), `expires=` (unix time), optional `silent=1` (no sound), `card=` (the card it belongs to), `re=` (the command it answers), `slot=` (what a notice is the last word about, see Cards), `old=1` (only for an Omnimo before 1.4.0: a card says it, so it is noted as sent and not shown), `yes=` and `no=` (words for the two buttons: a letter, then letters, spaces, commas, 31 at most; anything else: the usual words), `file=` (the name of a document, only in a notice). Unknown lines are skipped |
 | `offers/<id>/text` | relay | the message (plain text, no Markdown) |
 | `offers/<id>/say` | relay | optional, since 1.4.0: shorter words for the same, shown instead of `text`; over 4000 characters `text` is taken |
 | `offers/<id>.card` | relay | one job, see Cards |
@@ -504,8 +504,9 @@ keep both exact.
 | `answers/<id>.card` | Omnimo | which message is this card: `v=1`, `message=`, `as=` (empty: the live card, `<id>`: that offer, `end`: it is over, relay may remove its file), `gone=1` (you deleted it), `extra=` (messages that go with it) |
 | `answers/<id>.cmd` | Omnimo | your command: its message, its answers, and when they go |
 | `answers/.cards` | Omnimo | since when cards are shown: a job that ended before that is not announced again |
-| `offers/.trouble` | relay | all that is wrong now: `v=1` and a line `open=<test\|live\|offer\|act>:<app>` for each. Not there: an older relay |
+| `offers/.trouble` | relay | all that is wrong now: `v=1` and a line `open=<test\|live\|offer\|act\|place>:<app>` for each. Not there: an older relay |
 | `answers/.trouble` | Omnimo | the messages about failures: a line `bad=<message> <name> …` for each, with the names from `about=` in the end of its card |
+| `answers/.results` | Omnimo | the last result about each thing: a line `last=<message> <slot>` for each |
 | `answers/<id>.progress` | Omnimo | the id of the progress message, to go on with it after a restart |
 | `answers/<id>.sent` | Omnimo | delivered; holds the id of the message with the buttons (empty for a notice) |
 | `answers/<id>.ask` | Omnimo | a command: `ask=apps\|clean`, or `ask=link\|back\|offer\|restart\|logs` and `app=<name>`, one per line. `<id>` is the time in nanoseconds; relay takes none older than 10 minutes |
@@ -532,15 +533,23 @@ goes on, `do=test|build|deploy|release|back|act|update|offer|claude`, `app`, `ve
 `steps`, `started`, `usual` (seconds, only from earlier times), `wait` (as in `.progress`), `next=` (up to 10), `text=` (for
 `claude`). `do=offer`: the message with `card=<id>` stands in its place. When it is over: `end=good|bad|back|warn` (a new message with
 a sound, then the card is deleted), `edit` (the card changes) or `gone` (it is deleted), `say=` (one for each line),
-`button=link|back|logs|offer <app>` (up to 4), `re=`, `ended=`.
+`button=link|back|logs|offer <app>` (up to 4), `re=`, `ended=`, `slot=live|test|offer|act|place:<app>`.
 - An edit only when something is different, and for one card at most every 5 seconds. A minute that passes is a difference
 - The result is sent before the card is deleted, and noted in between: after a crash neither is missing and none comes twice
 - 429: nothing is sent until `retry_after` is over (30 s when Telegram does not answer); then each pass looks at what is there
 - A failure (`bad`, `back`) with `about=<name>` lines goes when none of its names is in `offers/.trouble` any more (`trouble.go`);
   when Telegram refuses to delete it, it becomes "✅ Fixed: <app>"
+- `slot` is what a result is about. A newer result with the same slot deletes the older one; one about `live` also those about
+  the test and the offer of that app (`results.go`). An older relay writes no slot: then results stay, as before
+- `changes.txt` and Details are messages of the card: they are deleted with it
+- The picture and the next cell of the bar change with each edit, so a job that runs is seen to run. With several jobs only the
+  newest moves, and for 10 minutes after a 429 none
+- An edit makes no sound. So an offer and the question after an update come as a new message, and the card goes. The second
+  question follows a tap: it is an edit
 - A card that you deleted does not come back, an open offer or question does. The end always comes
 - A message older than 48 hours cannot be deleted: it is changed, so that it no longer says that something runs
-- The question of relay-updater knows no cards: Omnimo finds the one with `do=update` of that app and puts the question there
+- The question of relay-updater knows no cards: Omnimo finds the one with `do=update` of that app and puts the question there.
+  Five minutes before its end it comes once more, with a sound. How it ended gets friendlier words (`updateEnd` in `look.go`)
 
 **Buttons under a result** (`ra:<word>:<app>`) are the command `/<word> <app>`, with the checks of `Courier.Command`. They need no
 code: they change nothing, relay asks first.
@@ -762,11 +771,12 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/ai/providers/deepseek/deepseek.go`: Client New Client.Name Client.Ask Client.doRequest BalanceInfo Balance Client.GetBalance
 - `internal/ai/providers/ollama/ensure.go`: EnsureResult EnsureModels EstimateSizeGB estimateSizeGB
 - `internal/ai/providers/ollama/ollama.go`: Client New Client.Name Client.ModelFor Client.Ask chatRequest chatStreamChunk Client.AskStream ModelInfo Client.ListModels Client.Loaded Client.Unload Client.models PullProgress Client.Pull Client.Delete
-- `internal/approve/approve.go`: Chat Courier New newCourier Courier.Start every Courier.owner Courier.mine offer offer.hasButtons offer.isLate offer.words offer.keyboard trial Courier.load units readSmall Courier.pass Courier.sentFile Courier.show Courier.place Courier.readNotes Courier.reused Courier.tidy Owns Courier.Tap Courier.tap Courier.tapped Courier.sendDetails writeAnswer
-- `internal/approve/card.go`: card loadCard commandButtons card.text held Courier.cardFile Courier.hold Courier.keep Courier.byOffer Courier.hasCards Courier.hush exists isGone Courier.cardPass Courier.showCard Courier.endCard Courier.over Courier.empty Courier.drop Courier.dropCards offer.isTrial Courier.updateCard firstWord Courier.trialPass
+- `internal/approve/approve.go`: Chat Courier New newCourier Courier.Start every Courier.owner Courier.mine offer offer.hasButtons offer.followsATap offer.isLate offer.words offer.keyboard trial Courier.load units readSmall Courier.pass Courier.sentFile Courier.show Courier.place Courier.readNotes Courier.reused Courier.tidy Owns Courier.Tap Courier.tap Courier.tapped Courier.sendDetails Courier.goesWith writeAnswer
+- `internal/approve/card.go`: card loadCard commandButtons card.moves card.text held Courier.cardFile Courier.hold Courier.keep Courier.byOffer Courier.hasCards Courier.hush exists isGone Courier.cardPass Courier.newestCard Courier.showCard Courier.endCard Courier.over Courier.empty Courier.drop Courier.dropCards offer.isTrial Courier.updateCard firstWord Courier.trialPass Courier.askAgain
 - `internal/approve/command.go`: Courier.Command Courier.react Courier.command asked Courier.cmdFile Courier.loadAsked Courier.keepAsked Courier.forget Courier.reply Courier.answerNow Courier.commandPass Courier.isDone
-- `internal/approve/look.go`: look isTrouble headline minutes left bar
+- `internal/approve/look.go`: look updateEnd offer.takenOut isTrouble headline minutes left bar
 - `internal/approve/report.go`: readLines last unix took status Courier.readStatus status.isStale status.day status.silentSince status.deploys words status.text status.nowLine status.lastLines waitWord Courier.Status progress loadProgress progress.text progress.state live Courier.progressFile Courier.progressPass Courier.showProgress Courier.tidyProgress
+- `internal/approve/results.go`: replaces Courier.results Courier.result Courier.takeAway
 - `internal/approve/trouble.go`: failure failure.line topics Courier.failures Courier.keepFailures Courier.failed Courier.troublePass
 - `internal/bot/bot.go`: Bot New Bot.Start Bot.recoverUpdate Bot.recoverCallback Bot.isAllowed Bot.deny Bot.handleCallback
 - `internal/bot/chat.go`: chats turn newChats chats.add chats.recent public local messages followsPrivate
@@ -793,11 +803,11 @@ purpose is in the package map and sections above; tests sit next to code as
 - `internal/persona/files.go`: Default Path Seed Reset render
 - `internal/persona/persona.go`: Persona New Persona.Load timeOfDay Persona.randomNickname Streak Persona.computeStreak isOverdue stripTime Persona.MoodLabel Fact Persona.AppendFact Persona.LoadFacts Persona.BuildSystemPrompt Persona.BuildFactsPrompt Persona.BuildOnlinePrompt Persona.prompt
 - `internal/persona/voice.go`: Voice NewVoice Voice.Text sections
-- `internal/platform/adapter.go`: Button Keyboard Message Callback Update CommandHandlers Adapter APIError APIError.Error WaitFor Refused ErrNotImplemented ErrNotImplemented.Error
+- `internal/platform/adapter.go`: Button Style Keyboard Message Callback Update CommandHandlers Adapter APIError APIError.Error WaitFor Refused ErrNotImplemented ErrNotImplemented.Error
 - `internal/platform/adapters/discord/discord.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
 - `internal/platform/adapters/line/line.go`: Adapter New Adapter.Name Adapter.Start Adapter.SendMessage Adapter.EditMessage Adapter.SetReaction Adapter.AnswerCallback
-- `internal/platform/adapters/telegram/marks.go`: marks units codeSpans isPlain
-- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.redact Adapter.redactErr safeLogger safeLogger.Println safeLogger.Printf Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage Adapter.SendText Adapter.EditText Adapter.DeleteMessage Adapter.apiErr Adapter.SendDocument Adapter.RemoveKeyboard Adapter.AnswerCallback Adapter.SetReaction
+- `internal/platform/adapters/telegram/marks.go`: marks head units codeSpans isPlain
+- `internal/platform/adapters/telegram/telegram.go`: Adapter New Adapter.redact Adapter.redactErr safeLogger safeLogger.Println safeLogger.Printf Adapter.Name Adapter.Start Adapter.dispatch call splitArgs chatIDFrom keyboard button Adapter.toInlineKeyboard splitMessage Adapter.SendMessage Adapter.EditMessage Adapter.edit Adapter.SendText Adapter.EditText Adapter.DeleteMessage Adapter.apiErr Adapter.SendDocument Adapter.RemoveKeyboard Adapter.AnswerCallback Adapter.SetReaction
 - `internal/stats/stats.go`: Report Collect readMemInfo readLoadAvg readUptime readTemp diskUsage Report.Format formatDuration
 - `internal/trove/trove.go`: Job AddRequest AddResult APIError APIError.Error IsUnauthorized IsConflict IsNotFound hasStatus Client New Client.String Client.BaseURL Client.Add Client.List Client.Action Client.Delete Client.Health Client.do
 - `internal/version/version.go`: —

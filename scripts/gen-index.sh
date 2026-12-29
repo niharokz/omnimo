@@ -1,4 +1,16 @@
 #!/usr/bin/env bash
+
+#
+#       ███╗   ██╗██╗██╗  ██╗ █████╗ ██████╗ ███████╗
+#       ████╗  ██║██║██║  ██║██╔══██╗██╔══██╗██╔════╝
+#       ██╔██╗ ██║██║███████║███████║██████╔╝███████╗
+#       ██║╚██╗██║██║██╔══██║██╔══██║██╔══██╗╚════██║
+#       ██║ ╚████║██║██║  ██║██║  ██║██║  ██║███████║
+#       ╚═╝  ╚═══╝╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
+#       DRAFTED BY [https://nih.ar] ON 11-11-2026
+#       SOURCE [gen-index.sh] LAST MODIFIED ON 29-12-2026
+#
+
 # Prints the "Function index" for ARCHITECTURE.md: every non-test Go file with
 # its top-level types and functions (methods shown as Type.Method).
 # Refresh after code changes:   ./scripts/gen-index.sh

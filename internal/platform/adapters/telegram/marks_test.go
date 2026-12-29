@@ -48,3 +48,26 @@ func TestMarks(t *testing.T) {
 		}
 	}
 }
+
+func TestHead(t *testing.T) {
+	for text, want := range map[string]string{
+		"🚀 trove 1.1.1 → 1.1.2\nNew.":        "trove 1.1.1 → 1.1.2",
+		"❌ relay 1.2.9: the test failed":     "relay 1.2.9",
+		"↩️ my-app 1.0.10 went back":         "my-app 1.0.10",
+		"🤖 Claude: writing tests":            "Claude",
+		"✅ On this server\nkronos 1.0.0":     "",
+		"kronos 1.0.0 without a picture":     "",
+		"❌ kronos (commit 1234567) failed":   "",
+		"✅ Claudette is not him, 1.0 either": "",
+	} {
+		got := ""
+		for _, e := range head(text, marks(text, false)) {
+			if e.Type == "bold" {
+				got = string(utf16.Decode(utf16.Encode([]rune(text))[e.Offset : e.Offset+e.Length]))
+			}
+		}
+		if got != want {
+			t.Errorf("%q: bold %q, want %q", text, got, want)
+		}
+	}
+}

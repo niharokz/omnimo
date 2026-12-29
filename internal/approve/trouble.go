@@ -21,7 +21,7 @@ const (
 	maxErrors   = 100 // the oldest are left as they are
 )
 
-var topicRe = regexp.MustCompile(`^(test|live|offer|act):[a-z0-9][a-z0-9-]{0,39}$`)
+var topicRe = regexp.MustCompile(`^(test|live|offer|act|place):[a-z0-9][a-z0-9-]{0,39}$`)
 
 type failure struct {
 	message string

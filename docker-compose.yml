@@ -6,7 +6,7 @@
 #       ██║ ╚████║██║██║  ██║██║  ██║██║  ██║███████║
 #       ╚═╝  ╚═══╝╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
 #       DRAFTED BY [https://nih.ar] ON 06-10-2026
-#       SOURCE [docker-compose.yml] LAST MODIFIED ON 27-12-2026
+#       SOURCE [docker-compose.yml] LAST MODIFIED ON 29-12-2026
 #
 
 # Omnimo, the Telegram bot, and its local Ollama. After the start: docker exec -it omnimo /app/omnimo models list
@@ -28,6 +28,7 @@ services:
     mem_limit: ${OLLAMA_MAX_GB:-6}g
     memswap_limit: ${OLLAMA_MAX_GB:-6}g
     cpus: ${OLLAMA_CPUS:-3.0}
+    pids_limit: 512
     cpu_shares: 512
     security_opt: ["no-new-privileges:true"]
     healthcheck:

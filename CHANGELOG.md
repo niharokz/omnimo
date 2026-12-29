@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.5 - 2026-12-29
+
+Messages about builds are easier to read and move while something runs, and a question for you always comes with a sound.
+
+- **New:** a small moving picture while an app is built, tested or waits. It rests when Telegram asks for fewer changes.
+- **New:** names and versions in bold, green and blue buttons, and one plain sentence for how something ended.
+- **New:** a [Try again] button when an update of Omnimo or Relay went back. Before, the text named a command that did nothing.
+- **Fixed:** an offer and the question "It works" came without a sound, so an update could go back although you were there. The
+  question comes once more, 5 minutes before the end.
+- **Fixed:** old results and `changes.txt` files stayed in the chat. They go with their message, or when a newer result comes.
+  It needs Relay 1.2.9; with an older one the messages stay as they were.
+- The start message and `/help` read more simply.
+- Ollama may use at most 512 processes.
+
 ## 1.4.4 - 2026-12-27
 
 Nimo answers as before. Its container and Ollama now keep small logs and have limits, and Docker sees whether Ollama is well.

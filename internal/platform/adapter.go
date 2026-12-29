@@ -16,7 +16,16 @@ import (
 type Button struct {
 	Label        string
 	CallbackData string
+	Style        Style // "" = like the app
 }
+
+// Style is the colour of a button, where the platform has one.
+type Style string
+
+const (
+	Green Style = "success"
+	Blue  Style = "primary"
+)
 
 // Keyboard is a grid of buttons, one row at a time — matches Telegram's
 // inline keyboard shape, which every platform we care about (Discord

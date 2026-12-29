@@ -192,20 +192,30 @@ func chatIDFrom(s string) int64 {
 	return id
 }
 
-func (a *Adapter) toInlineKeyboard(kb *platform.Keyboard) *tgbotapi.InlineKeyboardMarkup {
+// keyboard and button are the library's own, with the colour that it does not
+// know yet (Bot API 9.4).
+type keyboard struct {
+	Rows [][]button `json:"inline_keyboard"`
+}
+type button struct {
+	Text  string `json:"text"`
+	Data  string `json:"callback_data"`
+	Style string `json:"style,omitempty"`
+}
+
+func (a *Adapter) toInlineKeyboard(kb *platform.Keyboard) *keyboard {
 	if kb == nil || len(kb.Rows) == 0 {
 		return nil
 	}
-	rows := make([][]tgbotapi.InlineKeyboardButton, 0, len(kb.Rows))
+	out := &keyboard{}
 	for _, row := range kb.Rows {
-		buttons := make([]tgbotapi.InlineKeyboardButton, 0, len(row))
-		for _, btn := range row {
-			buttons = append(buttons, tgbotapi.NewInlineKeyboardButtonData(btn.Label, btn.CallbackData))
+		buttons := make([]button, 0, len(row))
+		for _, b := range row {
+			buttons = append(buttons, button{b.Label, b.CallbackData, string(b.Style)})
 		}
-		rows = append(rows, buttons)
+		out.Rows = append(out.Rows, buttons)
 	}
-	markup := tgbotapi.NewInlineKeyboardMarkup(rows...)
-	return &markup
+	return out
 }
 
 // telegramMaxChunk is comfortably under Telegram's hard 4096-character
@@ -272,21 +282,35 @@ func (a *Adapter) SendMessage(chatID, text string, kb *platform.Keyboard) (platf
 // split: the first chunk goes into the edited message, the rest follow as
 // new messages (the keyboard rides on the last one).
 func (a *Adapter) EditMessage(chatID, messageID, text string, kb *platform.Keyboard) error {
-	msgID, _ := strconv.Atoi(messageID)
 	chunks := splitMessage(text, telegramMaxChunk)
-	edit := tgbotapi.NewEditMessageText(chatIDFrom(chatID), msgID, chunks[0])
-	if markup := a.toInlineKeyboard(kb); markup != nil && len(chunks) == 1 {
-		edit.ReplyMarkup = markup
+	params := tgbotapi.Params{"chat_id": chatID, "message_id": messageID, "text": chunks[0]}
+	markup := a.toInlineKeyboard(kb)
+	if len(chunks) > 1 {
+		markup = nil
 	}
-	_, err := a.bot.Send(edit)
-	if err != nil && !strings.Contains(err.Error(), "message is not modified") {
+	if err := a.edit(params, markup); err != nil {
 		return a.redactErr("telegram: edit", err)
 	}
 	if len(chunks) > 1 {
-		_, err = a.SendMessage(chatID, strings.Join(chunks[1:], ""), kb)
+		_, err := a.SendMessage(chatID, strings.Join(chunks[1:], ""), kb)
 		return err
 	}
-	return nil // "not modified" is a harmless race during fast progress edits
+	return nil
+}
+
+// edit sends editMessageText itself: the library's own has no colours.
+// "Not modified" is a harmless race during fast edits.
+func (a *Adapter) edit(params tgbotapi.Params, markup *keyboard) error {
+	if markup != nil {
+		if err := params.AddInterface("reply_markup", markup); err != nil {
+			return err
+		}
+	}
+	_, err := a.bot.MakeRequest("editMessageText", params)
+	if err != nil && strings.Contains(err.Error(), "message is not modified") {
+		return nil
+	}
+	return err
 }
 
 // SendText is SendMessage for a text of another program: nothing in it
@@ -298,6 +322,9 @@ func (a *Adapter) SendText(chatID, text string, kb *platform.Keyboard, silent bo
 	for i, chunk := range chunks {
 		msg := tgbotapi.NewMessage(chatIDFrom(chatID), chunk)
 		msg.Entities, msg.DisableWebPagePreview, msg.DisableNotification = marks(chunk, kb == nil), true, silent
+		if i == 0 {
+			msg.Entities = head(chunk, msg.Entities)
+		}
 		if markup := a.toInlineKeyboard(kb); markup != nil && i == len(chunks)-1 {
 			msg.ReplyMarkup = markup
 		}
@@ -313,13 +340,15 @@ func (a *Adapter) SendText(chatID, text string, kb *platform.Keyboard, silent bo
 // EditText replaces the text and the buttons of a message that SendText sent
 // (one message). Without kb its buttons go.
 func (a *Adapter) EditText(chatID, messageID, text string, kb *platform.Keyboard) error {
-	msgID, _ := strconv.Atoi(messageID)
-	edit := tgbotapi.NewEditMessageText(chatIDFrom(chatID), msgID, text)
-	edit.Entities, edit.DisableWebPagePreview = marks(text, false), true
-	if edit.ReplyMarkup = a.toInlineKeyboard(kb); edit.ReplyMarkup == nil {
-		edit.ReplyMarkup = &tgbotapi.InlineKeyboardMarkup{InlineKeyboard: [][]tgbotapi.InlineKeyboardButton{}}
+	markup := a.toInlineKeyboard(kb)
+	if markup == nil {
+		markup = &keyboard{Rows: [][]button{}}
 	}
-	if _, err := a.bot.Send(edit); err != nil && !strings.Contains(err.Error(), "message is not modified") {
+	params := tgbotapi.Params{"chat_id": chatID, "message_id": messageID, "text": text, "disable_web_page_preview": "true"}
+	if err := params.AddInterface("entities", head(text, marks(text, false))); err != nil {
+		return err
+	}
+	if err := a.edit(params, markup); err != nil {
 		return a.apiErr("telegram: edit", err)
 	}
 	return nil
@@ -348,13 +377,14 @@ func (a *Adapter) apiErr(prefix string, err error) error {
 
 // SendDocument sends data as a file, without a sound: it belongs to a message
 // that has one, or to a tap.
-func (a *Adapter) SendDocument(chatID, name string, data []byte) error {
+func (a *Adapter) SendDocument(chatID, name string, data []byte) (platform.Message, error) {
 	doc := tgbotapi.NewDocument(chatIDFrom(chatID), tgbotapi.FileBytes{Name: name, Bytes: data})
 	doc.DisableNotification = true
-	if _, err := a.bot.Send(doc); err != nil {
-		return a.apiErr("telegram: send file", err)
+	sent, err := a.bot.Send(doc)
+	if err != nil {
+		return platform.Message{}, a.apiErr("telegram: send file", err)
 	}
-	return nil
+	return platform.Message{ChatID: chatID, MessageID: strconv.Itoa(sent.MessageID)}, nil
 }
 
 // RemoveKeyboard takes the buttons off a message and leaves its text alone.

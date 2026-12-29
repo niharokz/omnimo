@@ -70,9 +70,12 @@ func (r *room) SetReaction(_, id, emoji string) error {
 	r.react[id] = append(r.react[id], emoji)
 	return nil
 }
-func (r *room) SendDocument(_, name string, _ []byte) error {
+func (r *room) SendDocument(_, name string, _ []byte) (platform.Message, error) {
+	if err := r.err("file"); err != nil {
+		return platform.Message{}, err
+	}
 	r.files = append(r.files, name)
-	return r.err("file")
+	return r.SendText("", "📄 "+name, nil, true)
 }
 func (r *room) RemoveKeyboard(_, id string) error {
 	if r.msgs[id] != nil {
@@ -205,18 +208,22 @@ func TestOneCardPerJob(t *testing.T) {
 		t.Error("a card makes a sound")
 	}
 	w.tick(183)
-	w.want("after three minutes", "🧪 trove 1.1.2\n▓▓▓▓▓░░░ testing the app · 2 of 5\n3 min, usually about 5\n⏳ next: kshan")
+	w.want("after three minutes", "🔬 trove 1.1.2\n▓▓▓▓▓▒░░ testing the app · 2 of 5\n3 min, usually about 5\n⏳ next: kshan")
 	n := len(w.edits)
 	for range 10 {
 		w.tick(2)
 	}
-	if len(w.edits) > n+1 { // the bar may grow once
-		t.Errorf("%d edits while nothing changed", len(w.edits)-n)
+	if d := len(w.edits) - n; d < 3 || d > 4 { // only the picture moves
+		t.Errorf("%d edits in 20 seconds", d)
 	}
 
 	w.card(cardID, "do=offer")
 	a := w.offer(1, "offer", "card="+cardID+"\nyes=Deploy\n", "🚀 trove 1.1.1 → 1.1.2\nBrings the phone app along.\nServer + app · 6 files\n!! Read this")
 	w.tick(1)
+	if w.order[0] == first || w.msgs[w.order[0]].silent {
+		t.Error("the offer came without a sound")
+	}
+	first = w.order[0]
 	w.want("the offer", "🚀 trove 1.1.1 → 1.1.2\nBrings the phone app along.\nServer + app · 6 files\n⚠️ Read this [Deploy] [Details] [Cancel]")
 	w.tap(a, "i")
 	if len(w.order) != 2 {
@@ -365,7 +372,7 @@ func TestMyCommands(t *testing.T) {
 		t.Errorf("gone too early: %q", w.see())
 	}
 	w.tick(20)
-	w.want("after ten minutes", "/back kronos || ❌ kronos: there is no earlier version || ✅ kronos: the last 3 lines || /restart kronos || ⚠️ Restart kronos 1.0.0? [Restart] [Details] [Cancel] || "+
+	w.want("after ten minutes", "/back kronos || ❌ kronos: there is no earlier version || 📄 kronos-log.txt || ✅ kronos: the last 3 lines || /restart kronos || ⚠️ Restart kronos 1.0.0? [Restart] [Details] [Cancel] || "+
 		"/link || ⚠️ Which app? /link <app>. The names: /apps")
 	if w.msgs[logs] != nil || w.msgs[status] != nil || w.msgs[restart] == nil || w.react[wrong][1] != "👎" || w.react[status][1] != "👍" {
 		t.Errorf("reactions %v", w.react)
@@ -525,8 +532,8 @@ func TestCardWithoutRelay(t *testing.T) {
 
 func TestUpdateOfRelay(t *testing.T) {
 	for _, end := range []struct{ text, want string }{
-		{"✓ relay 1.2.1 stays.", "✅ relay 1.2.1 stays."},
-		{"✗ relay 1.2.1 was taken out again: you said so. relay 1.2.0 runs. To try again: /offer relay", "↩️ relay 1.2.1 went back: you said so. relay 1.2.0 runs. To try again: /offer relay"},
+		{"✓ relay 1.2.1 stays.", "✅ relay 1.2.1 is live"},
+		{"✗ relay 1.2.1 was taken out again: you said so. relay 1.2.0 runs. To try again: /offer relay", "↩️ relay 1.2.1 went back: as you asked\nrelay 1.2.0 runs, as before [Try again]"},
 	} {
 		w := newWorld(t)
 		put := func(what string) {
@@ -663,5 +670,5 @@ func TestAFileIsNoWarning(t *testing.T) {
 	put(t, w.dir, 40, "notice", "kronos: the last 3 lines of its log", map[string]string{"file": "x",
 		"offer": fmt.Sprintf("v=1\nkind=notice\ncode=\nexpires=%d\nfile=kronos-log.txt\n", w.clock.Add(time.Hour).Unix())})
 	w.tick(1)
-	w.want("a log", "✅ kronos: the last 3 lines of its log")
+	w.want("a log", "📄 kronos-log.txt || ✅ kronos: the last 3 lines of its log")
 }

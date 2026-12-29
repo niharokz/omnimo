@@ -197,7 +197,10 @@ func TestALinkOfItsOwn(t *testing.T) {
 		}
 		units, free := utf16.Encode([]rune(m.text)), ""
 		at := 0
-		for _, x := range e {
+		if len(e) == 0 || e[0].Type != "bold" || string(utf16.Decode(units[e[0].Offset:e[0].Offset+e[0].Length])) != "kshan 1.1.0" {
+			t.Fatalf("the name is not bold: %+v", e)
+		}
+		for _, x := range e[1:] {
 			if x.Type != "code" || x.Length <= 0 {
 				t.Errorf("entity %+v", x)
 			}
@@ -213,7 +216,7 @@ func TestALinkOfItsOwn(t *testing.T) {
 			t.Errorf("message %d: outside the code %q", i, free)
 		}
 	}
-	if !regexp.MustCompile(`"text":"Deploy"`).MatchString(tg.all("sendMessage")[1].markup) {
+	if !regexp.MustCompile(`"text":"Deploy","callback_data":"[^"]*","style":"success"`).MatchString(tg.all("sendMessage")[1].markup) {
 		t.Error("the offer has no buttons")
 	}
 }
